@@ -1414,8 +1414,15 @@ PretendoWindow::OnLoadROM (BMessage *message)
 //
 // CPU memory inspection state is cleared after cartridge unload so hovered
 // and locked addresses, together with automatic instruction following, do not
-// carry over into a subsequently loaded ROM.  The memory viewer's base
+// carry over into a subsequently loaded ROM. The memory viewer's base
 // address and window layout are preserved.
+//
+// Both CPU execution histories are discarded. The CPU Trace view also
+// discards its live and frozen snapshots, selection, scroll position, and
+// outstanding snapshot requests before returning to live follow-newest mode.
+//
+// The CPU execution trace is cleared while emulation is stopped and the
+// emulator mutex remains retained.
 //
 // Parameters:
 //   None.
@@ -1426,78 +1433,100 @@ PretendoWindow::OnLoadROM (BMessage *message)
 void
 PretendoWindow::OnFreeROM()
 {
-	if (fAudioStream) {
-		fAudioStream->SetMuted(true);
-	}
+        if (fAudioStream) {
+			fAudioStream->SetMuted(true);
+        }
 
-	OnStop();
+        OnStop();
 
-	ClearControllerInput();
+        ClearControllerInput();
 
-	nes::apu::debug_set_audio_muted(false);
-	nes::ppu::system_paused = false;
+        nes::apu::debug_set_audio_muted(false);
+        nes::ppu::system_paused = false;
 
-	if (fAudioStream) {
-		fAudioStream->ClearBuffer();
-		fAudioStream->SetMuted(false);
-	}
+        if (fAudioStream) {
+			fAudioStream->ClearBuffer();
+			fAudioStream->SetMuted(false);
+        }
 
-	nes::cart.unload();
+        nes::cart.unload();
 
-	/*
-	 * Clear ROM-specific CPU memory inspection state while
-	 * preserving the current memory-view position.
-	 */
-	if (fCPUMemoryWindow != nullptr) {
-		if (fCPUMemoryWindow->Lock()) {
-			CPUMemoryView *view = fCPUMemoryWindow->View();
+        /*
+         * Clear ROM-specific CPU memory inspection state while
+         * preserving the current memory-view position.
+         */
+        if (fCPUMemoryWindow != nullptr) {
+			if (fCPUMemoryWindow->Lock()) {
+				CPUMemoryView *view = fCPUMemoryWindow->View();
 
-			if (view) {
-				view->Clear();
+				if (view) {
+					view->Clear();
+				}
+
+				fCPUMemoryWindow->Unlock();
 			}
+        }
 
-			fCPUMemoryWindow->Unlock();
-		}
-	}
+        /*
+         * The cartridge is now gone, so remove any mapper-dependent
+         * expansion-audio tabs from the APU debugger windows.
+         */
+        if (fAPUExplorerWindow != nullptr) {
+			if (fAPUExplorerWindow->Lock()) {
+				fAPUExplorerWindow->UpdateExpansionTab();
+				fAPUExplorerWindow->Unlock();
+			}
+        }
 
-	/*
-	 * The cartridge is now gone, so remove any mapper-dependent
-	 * expansion-audio tabs from the APU debugger windows.
-	 */
-	if (fAPUExplorerWindow != nullptr) {
-		if (fAPUExplorerWindow->Lock()) {
-			fAPUExplorerWindow->UpdateExpansionTab();
-			fAPUExplorerWindow->Unlock();
-		}
-	}
+        if (fAPUStatusWindow != nullptr) {
+			if (fAPUStatusWindow->Lock()) {
+				fAPUStatusWindow->UpdateExpansionTab();
+				fAPUStatusWindow->Unlock();
+			}
+        }
 
-	if (fAPUStatusWindow != nullptr) {
-		if (fAPUStatusWindow->Lock()) {
-			fAPUStatusWindow->UpdateExpansionTab();
-			fAPUStatusWindow->Unlock();
-		}
-	}
+        if (fAPUScopeWindow != nullptr) {
+			if (fAPUScopeWindow->Lock()) {
+				fAPUScopeWindow->UpdateExpansionTab();
+				fAPUScopeWindow->Unlock();
+			}
+        }
 
-	if (fAPUScopeWindow != nullptr) {
-		if (fAPUScopeWindow->Lock()) {
-			fAPUScopeWindow->UpdateExpansionTab();
-			fAPUScopeWindow->Unlock();
-		}
-	}
+        ClearVideoView();
 
-	ClearVideoView();
+        /*
+         * Discard both forms of CPU execution history belonging
+         * to the previously loaded cartridge.
+         */
+        nes::cpu::debug_clear_instruction_trace();
+        nes::cpu::debug_clear_trace();
 
-	nes::cpu::debug_clear_instruction_trace();
+        /*
+         * Discard ROM-specific CPU Trace viewer state, including
+         * cached live entries, frozen snapshots, selected entries,
+         * and outstanding asynchronous snapshot requests.
+         */
+        if (fCPUTraceWindow != nullptr) {
+			if (fCPUTraceWindow->Lock()) {
+				CPUTraceView *view = fCPUTraceWindow->View();
 
-	InvalidateDebugViews();
-	ResetCPUDisasmWindow(fCPUDisasmWindow);
+				if (view) {
+					view->Clear();
+				}
+
+				fCPUTraceWindow->Unlock();
+			}
+        }
+
+        InvalidateDebugViews();
+        ResetCPUDisasmWindow(fCPUDisasmWindow);
 }
 
 
 // -----------------------------------------------------------------------------
 // PretendoWindow::ForceFullRedraw
 //
-// Forces the main emulator window and its child views to repaint after a display
+// Forces the main emulator window and its child views to repaint after a displaygit diff --check
 // mode transition, such as leaving fullscreen.  The function clears the root
 // view background, clears the emulator view, invalidates the view hierarchy, and
 // then asks the window to process pending updates.
