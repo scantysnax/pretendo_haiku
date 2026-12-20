@@ -22,8 +22,9 @@ struct scanline_render {
 	}
 
 	// Destination pixel buffer for a visible rendered scanline.
-	uint32_t* const buffer;
+	uint32_t *const buffer;
 };
+
 
 // Snapshot of the PPU scrolling/address state.
 struct scroll_state_t {
@@ -70,7 +71,7 @@ struct write_log_entry_t {
 
 
 // Resets PPU state according to the requested reset type.
-void reset(nes::reset_type type);
+void reset (nes::reset_type type);
 
 // CPU writes to PPU registers.
 void write2000 (uint8_t);
@@ -156,14 +157,18 @@ uint32_t write_log_count();
 // Clears all retained PPU write-log history.
 void clear_write_log();
 
+
 // Copies retained PPU writes into the supplied buffer, oldest to newest.
 uint32_t write_log_snapshot (write_log_entry_t *entries, uint32_t capacity);
+
 
 // Side-effect-free debugger read from PPU address space.
 uint8_t debug_read_memory (uint16_t address);
 
+
 // Advances the PPU by one dot for debugger stepping.
 void debug_step_dot();
+
 
 // Global debugger/display control flags.
 extern bool show_sprites;
@@ -174,5 +179,4 @@ extern bool system_paused;
 
 
 #endif	// _PPU_H_
-
 

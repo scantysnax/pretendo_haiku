@@ -149,8 +149,9 @@ BreakPointView::Pulse()
 //                      selected, jump to that instruction. If the selected
 //                      READ/WRITE watchpoint caused the current debugger stop,
 //                      jump to the instruction responsible for the access.
-//                      Otherwise jump to the current CPU PC, or to the RESET
-//                      vector target while CPU reset is still in progress.
+//                      Otherwise jump to the effective CPU instruction address,
+//                      or to the RESET-vector target while CPU reset is still
+//                      in progress.
 //
 // Address-entry controls:
 //
@@ -327,18 +328,18 @@ BreakPointView::KeyDown (const char *bytes, int32 numBytes)
 				switch (watchType) {
 					case WATCHPOINT_SELECTION_READ:
 						removedHitWatchPoint = nes::cpu::debug_breakpoint_hit()
-							&& (nes::cpu::debug_break_reason()
-								== nes::cpu::DEBUG_BREAK_MEMORY_READ)
-							&& (nes::cpu::debug_memory_break_address() == address);
+								&& (nes::cpu::debug_break_reason()
+										== nes::cpu::DEBUG_BREAK_MEMORY_READ)
+								&& (nes::cpu::debug_memory_break_address() == address);
 
 						nes::cpu::debug_remove_read_watchpoint(address);
 						break;
 
 					case WATCHPOINT_SELECTION_WRITE:
 						removedHitWatchPoint = nes::cpu::debug_breakpoint_hit()
-							&& (nes::cpu::debug_break_reason()
-								== nes::cpu::DEBUG_BREAK_MEMORY_WRITE)
-							&& (nes::cpu::debug_memory_break_address() == address);
+								&& (nes::cpu::debug_break_reason()
+										== nes::cpu::DEBUG_BREAK_MEMORY_WRITE)
+								&& (nes::cpu::debug_memory_break_address() == address);
 
 						nes::cpu::debug_remove_write_watchpoint(address);
 						break;
@@ -367,12 +368,12 @@ BreakPointView::KeyDown (const char *bytes, int32 numBytes)
 			}
 
 			const bool removedHitBreakPoint = nes::cpu::debug_breakpoint_hit()
-				&& (nes::cpu::debug_break_reason()
-					== nes::cpu::DEBUG_BREAK_EXECUTE)
-				&& (nes::cpu::debug_breakpoint_hit_address() == address);
+					&& (nes::cpu::debug_break_reason()
+							== nes::cpu::DEBUG_BREAK_EXECUTE)
+					&& (nes::cpu::debug_breakpoint_hit_address() == address);
 
 			nes::cpu::debug_remove_execute_breakpoint(address);
-			
+
 			fHasSelectedExecuteBreakPoint = false;
 			fSelectedExecuteBreakPoint = 0x0000;
 
@@ -440,9 +441,9 @@ BreakPointView::KeyDown (const char *bytes, int32 numBytes)
 			 */
 			const auto reason = nes::cpu::debug_break_reason();
 			const bool addressConditionHit = nes::cpu::debug_breakpoint_hit()
-				&& (reason == nes::cpu::DEBUG_BREAK_EXECUTE
-					|| reason == nes::cpu::DEBUG_BREAK_MEMORY_READ
-					|| reason == nes::cpu::DEBUG_BREAK_MEMORY_WRITE);
+					&& (reason == nes::cpu::DEBUG_BREAK_EXECUTE
+							|| reason == nes::cpu::DEBUG_BREAK_MEMORY_READ
+							|| reason == nes::cpu::DEBUG_BREAK_MEMORY_WRITE);
 
 			nes::cpu::debug_clear_execute_breakpoints();
 			nes::cpu::debug_clear_read_watchpoints();
@@ -521,12 +522,12 @@ BreakPointView::KeyDown (const char *bytes, int32 numBytes)
 				const auto reason = nes::cpu::debug_break_reason();
 
 				const bool readHit = watchType == WATCHPOINT_SELECTION_READ
-					&& reason == nes::cpu::DEBUG_BREAK_MEMORY_READ
-					&& nes::cpu::debug_memory_break_address() == address;
+						&& reason == nes::cpu::DEBUG_BREAK_MEMORY_READ
+						&& nes::cpu::debug_memory_break_address() == address;
 
 				const bool writeHit = watchType == WATCHPOINT_SELECTION_WRITE
-					&& reason == nes::cpu::DEBUG_BREAK_MEMORY_WRITE
-					&& nes::cpu::debug_memory_break_address() == address;
+						&& reason == nes::cpu::DEBUG_BREAK_MEMORY_WRITE
+						&& nes::cpu::debug_memory_break_address() == address;
 
 				if (readHit || writeHit) {
 					fParent->JumpCPUDisasmToAddress(nes::cpu::debug_breakpoint_hit_address());
@@ -542,7 +543,10 @@ BreakPointView::KeyDown (const char *bytes, int32 numBytes)
 			 * been loaded from the RESET vector yet. In that case, use the
 			 * RESET-vector target instead of the temporary CPU PC.
 			 *
-			 * Once reset has completed, the live CPU PC is authoritative.
+			 * Once reset has completed, use the effective instruction
+			 * address rather than the raw program counter, which may
+			 * point to an operand or intermediate address during
+			 * instruction execution.
 			 */
 			uint16 targetAddress = 0x0000;
 
@@ -554,7 +558,7 @@ BreakPointView::KeyDown (const char *bytes, int32 numBytes)
 			} else {
 				const nes::cpu::cpu_state_t state = nes::cpu::debug_state();
 
-				targetAddress = state.pc;
+				targetAddress = state.instruction_address;
 			}
 
 			fParent->JumpCPUDisasmToAddress(targetAddress);

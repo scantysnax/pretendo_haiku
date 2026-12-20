@@ -7,16 +7,18 @@
 //  - debug helpers (scroll_state/vram_address/temp_address/fine_x) live in namespace nes::ppu
 //  - removed all template explicit-instantiation junk / accidental calls
 
+#include <algorithm>
+#include <cstring>
+#include <iostream>
+
 #include "Ppu.h"
 #include "Apu.h"
 #include "Compiler.h"
 #include "Cpu.h"
 #include "Nes.h"
 
-#include <algorithm>
-#include <cstring>
-#include <iostream>
 
+// eli: we probably don't need this anymore...
 // #define SPRITE_ZERO_HACK
 
 namespace nes::ppu {
@@ -99,20 +101,25 @@ union ppu_mask_t {
 constexpr auto kCyclesPerScanline = 341u;
 constexpr auto kCPUAlignment      = 0u;
 
+
 // PPUSTATUS ($2002) bit masks.
 constexpr uint8_t kOverflowStatus	= 0b0010'0000;
 constexpr uint8_t kSprite0Status  	= 0b0100'0000;
 constexpr uint8_t kVBlankStatus	   	= 0b1000'0000;
 
+
 // Sprite/OAM attribute bit masks.
 constexpr uint8_t kOAMColor    = 0b0000'0011;
+
 
 // Internal flag used to track sprite 0.
 constexpr uint8_t kOAMZero     = 0b0001'0000;
 
+
 constexpr uint8_t kOAMPriority = 0b0010'0000;
 constexpr uint8_t kOAMHFlip    = 0b0100'0000;
 constexpr uint8_t kOAMVFlip    = 0b1000'0000;
+
 
 // PPU write propogation delay
 constexpr uint8_t kPPUMaskRenderingBits  = 0x18;
@@ -129,6 +136,7 @@ struct pattern_1_t {
 	static constexpr int index      = 1;
 	static constexpr uint8_t offset = 8;
 };
+
 
 // Sprite-height helpers used when applying vertical tile flipping.
 struct size_8px_t {
@@ -182,7 +190,7 @@ const uint8_t powerup_palette[32] = {
 // Returns:
 //   Two-bit palette attribute.
 // -----------------------------------------------------------------------------
-constexpr uint8_t 
+constexpr uint8_t
 attribute_bits (uint_least16_t vram_address, uint8_t attr_byte)
 {
 	return (attr_byte >> (((vram_address & 0x40) >> 4) | (vram_address & 0x02))) & 0x03;
@@ -201,7 +209,7 @@ attribute_bits (uint_least16_t vram_address, uint8_t attr_byte)
 // Returns:
 //   PPU attribute-table address.
 // -----------------------------------------------------------------------------
-constexpr uint_least16_t 
+constexpr uint_least16_t
 attribute_address (uint_least16_t vram_address)
 {
 	return 0x23c0 | (vram_address & 0x0c00) | ((vram_address >> 4) & 0x38) | ((vram_address >> 2) & 0x07);
@@ -221,7 +229,7 @@ attribute_address (uint_least16_t vram_address)
 //   Nametable tile-index address.
 // -----------------------------------------------------------------------------
 constexpr uint_least16_t
-tile_address (uint_least16_t vram_address) 
+tile_address (uint_least16_t vram_address)
 {
 	return 0x2000 | (vram_address & 0x0fff);
 }
@@ -240,13 +248,16 @@ struct sprite_pattern_t {
 //------------------------------------------------------------------------------
 // Internal state (single definitions only)
 //------------------------------------------------------------------------------
+
 // Sprite pattern data for the sprites selected for the current scanline.
 sprite_pattern_t sprite_patterns_[8];
 uint8_t current_sprite_index_ = 0;
 
+
 // Primary OAM and current OAM address ($2003).
 uint8_t sprite_ram_[0x100] = {};
 uint8_t sprite_address_    = 0; // OAMADDR
+
 
 // Temporary sprite-evaluation/rendering state for the current scanline.
 uint8_t  sprite_data_[32]       = {};
@@ -274,6 +285,7 @@ uint8_t        palette_[0x20]               = {};
 uint64_t       ppu_cycle_                   = 0;
 uint64_t       ppu_read_2002_cycle_         = 0;
 
+
 // Background fetch pipeline and loopy scrolling registers.
 uint_least16_t next_ppu_fetch_address_      = 0;
 uint_least16_t pattern_queue_[2]            = {};
@@ -287,6 +299,7 @@ uint_least16_t latch_                       = 0;
 uint8_t        next_attribute_              = 0;
 uint8_t        next_tile_index_             = 0;
 
+
 // PPU register state.
 ppu_ctrl_t    	ppu_control_                = {0};
 ppu_mask_t     	ppu_mask_                   = {0};
@@ -297,14 +310,17 @@ uint8_t        	monochrome_mask_            = 0xff;
 uint8_t		 	pending_ppu_mask_ 			= 0;
 uint8_t		 	ppu_mask_delay_ 			= 0;
 
+
 // Frame tracking and resumable CPU-slot execution state.
 static uint64_t frame_counter_              = 0;
 static bool     sPendingCpuSlot             = false;
+
 
 // Frame parity and PPU register write sequencing state.
 bool odd_frame_   = false;
 bool write_latch_ = false;
 bool write_block_ = false;
+
 
 // Circular log of recent CPU writes to PPU registers for debugger inspection.
 static nes::ppu::write_log_entry_t write_log_[nes::ppu::PPU_WRITE_LOG_CAPACITY];
@@ -342,7 +358,7 @@ sprite_pattern_table()
 // Returns:
 //   Background pattern-table base address.
 // -----------------------------------------------------------------------------
-uint_least16_t 
+uint_least16_t
 background_pattern_table()
 {
 	return ppu_control_.background_pattern_table ? 0x1000 : 0x0000;
@@ -367,8 +383,8 @@ background_pattern_table()
 //   PPU CHR address for the requested sprite pattern byte.
 // -----------------------------------------------------------------------------
 template <class Pattern>
-constexpr uint_least16_t 
-sprite_pattern_address (uint8_t index, uint8_t sprite_line, const size_8px_t &) 
+constexpr uint_least16_t
+sprite_pattern_address (uint8_t index, uint8_t sprite_line, const size_8px_t &)
 {
 	return (sprite_pattern_table() | (index << 4) | Pattern::offset | sprite_line) & 0xffff;
 }
@@ -388,11 +404,11 @@ sprite_pattern_address (uint8_t index, uint8_t sprite_line, const size_8px_t &)
 //   PPU CHR address for the requested sprite pattern byte.
 // -----------------------------------------------------------------------------
 template <class Pattern>
-constexpr uint_least16_t 
-sprite_pattern_address (uint8_t index, uint8_t sprite_line, const size_16px_t &) 
+constexpr uint_least16_t
+sprite_pattern_address (uint8_t index, uint8_t sprite_line, const size_16px_t &)
 {
-	return (((index & 1) << 12) | ((index & 0xfe) << 4) | Pattern::offset | (sprite_line & 7) |
-	       ((sprite_line & 0x08) << 1)) & 0xffff;
+	return (((index & 0x1) << 12) | ((index & 0xfe) << 4) | Pattern::offset | (sprite_line & 0x7) |
+	       ((sprite_line & 0x8) << 1)) & 0xffff;
 }
 
 
@@ -410,7 +426,7 @@ sprite_pattern_address (uint8_t index, uint8_t sprite_line, const size_16px_t &)
 //   PPU CHR address for the requested sprite pattern byte.
 // -----------------------------------------------------------------------------
 template <class Size, class Pattern>
-constexpr uint_least16_t 
+constexpr uint_least16_t
 sprite_pattern_address (uint8_t index, uint8_t sprite_line)
 {
 	return sprite_pattern_address<Pattern>(index, sprite_line, Size());
@@ -428,13 +444,13 @@ sprite_pattern_address (uint8_t index, uint8_t sprite_line)
 // Returns:
 //   Current blank-rendering palette value.
 // -----------------------------------------------------------------------------
-uint8_t 
+uint8_t
 render_blank_pixel()
 {
 	if (UNLIKELY((vram_address_ & 0x3f00) == 0x3f00)) {
 		return palette_[vram_address_ & 0x1f] & monochrome_mask_;
 	}
-	
+
 	return palette_[0x00] & monochrome_mask_;
 }
 
@@ -479,13 +495,12 @@ select_bg_pixel (uint_least16_t index)
 // Returns:
 //   Encoded final pixel value.
 // -----------------------------------------------------------------------------
-uint8_t 
+uint8_t
 select_pixel (uint_least16_t index)
 {
 	const uint8_t pixel = select_bg_pixel(index);
 
 	if (LIKELY(index >= 8 || ppu_mask_.sprite_clipping) && ppu_mask_.sprites_visible) {
-
 		for (uint8_t spr = 0; spr != visible_sprite_count_; ++spr) {
 			const sprite_pattern_t &sprite = sprite_patterns_[spr];
 			const uint16_t x_offset = index - sprite.x;
@@ -498,17 +513,13 @@ select_pixel (uint_least16_t index)
 			const uint8_t p1 = sprite.patterns[1];
 			const uint16_t shift = 7 - x_offset;
 
-			const uint8_t sprite_pixel = ((p0 >> shift) & 0x01) | (((p1 >> shift) << 1) & 0x02);
+			const uint8_t sprite_pixel = ((p0 >> shift) & 0x1) | (((p1 >> shift) << 1) & 0x2);
 
-			if ((sprite_pixel & 0x03) == 0) {
+			if ((sprite_pixel & 0x3) == 0) {
 				continue;
 			}
 
-#ifndef SPRITE_ZERO_HACK
-			if ((sprite.attr & kOAMZero) && (index < 255) && (pixel & 0x03)) {
-#else
-			if ((sprite.attr & kOAMZero) && (index < 255)) {
-#endif
+			if ((sprite.attr & kOAMZero) && (index < 255) && (pixel & 0x3)) {
 				status_.sprite0 = true;
 			}
 
@@ -516,7 +527,7 @@ select_pixel (uint_least16_t index)
 				return pixel;
 			}
 
-			if ((((sprite.attr & kOAMPriority) == 0) || ((pixel & 0x03) == 0))) {
+			if ((((sprite.attr & kOAMPriority) == 0) || ((pixel & 0x3) == 0))) {
 				return (0x10 | sprite_pixel | ((sprite.attr & kOAMColor) << 2)) & 0xff;
 			}
 
@@ -605,8 +616,9 @@ void
 open_background_pattern()
 {
 	const uint8_t tile_line = (vram_address_ & 0x7000) >> 12;
-	next_ppu_fetch_address_ = (background_pattern_table() | (next_tile_index_ << 4) | 
+	next_ppu_fetch_address_ = (background_pattern_table() | (next_tile_index_ << 4) |
 							  Pattern::offset | tile_line) & 0xffff;
+
 	nes::cart.mapper()->vram_change_hook(next_ppu_fetch_address_);
 }
 
@@ -665,7 +677,7 @@ open_background_attribute()
 // Returns:
 //   Nothing.
 // -----------------------------------------------------------------------------
-void 
+void
 read_background_attribute()
 {
 	const uint8_t attr_byte = nes::cart.mapper()->read_vram(next_ppu_fetch_address_);
@@ -684,7 +696,7 @@ read_background_attribute()
 // Returns:
 //   Nothing.
 // -----------------------------------------------------------------------------
-void 
+void
 open_tile_index()
 {
 	next_ppu_fetch_address_ = tile_address(vram_address_);
@@ -703,7 +715,7 @@ open_tile_index()
 // Returns:
 //   Nothing.
 // -----------------------------------------------------------------------------
-void 
+void
 read_tile_index()
 {
 	next_tile_index_ = nes::cart.mapper()->read_vram(next_ppu_fetch_address_);
@@ -858,7 +870,7 @@ evaluate_sprites_even()
 // Returns:
 //   Nothing.
 // -----------------------------------------------------------------------------
-void 
+void
 evaluate_sprites_odd()
 {
 	if (hpos_ < 64) {
@@ -953,7 +965,7 @@ read_sprite_pattern()
 {
 	nes::cart.mapper()->set_ppu_fetch_type(PPUFetchType::SPRITE);
 	uint8_t pattern = nes::cart.mapper()->read_vram(next_ppu_fetch_address_);
-	
+
 	nes::cart.mapper()->set_ppu_fetch_type(PPUFetchType::NONE);
 
 	sprite_pattern_t &sprite = sprite_patterns_[current_sprite_index_];
@@ -978,7 +990,7 @@ read_sprite_pattern()
 // Returns:
 //   Current NES palette value.
 // -----------------------------------------------------------------------------
-uint8_t 
+uint8_t
 render_pixel()
 {
 	const uint8_t pixel = select_pixel(hpos_ - 1);
@@ -988,7 +1000,7 @@ render_pixel()
 	attribute_queue_[0] <<= 1;
 	attribute_queue_[1] <<= 1;
 
-	const uint8_t mask = ((pixel & 0x01) | ((pixel & 0x02) >> 1)) * 0xff;
+	const uint8_t mask = ((pixel & 0x1) | ((pixel & 0x2) >> 1)) * 0xff;
 
 	return palette_[pixel & mask] & monochrome_mask_;
 }
@@ -1006,13 +1018,13 @@ render_pixel()
 // Returns:
 //   Nothing.
 // -----------------------------------------------------------------------------
-void 
+void
 update_shift_registers_render()
 {
 	pattern_queue_[0] |= next_pattern_[0];
 	pattern_queue_[1] |= next_pattern_[1];
-	attribute_queue_[0] |= ((next_attribute_ >> 0) & 0x01) * 0xff;
-	attribute_queue_[1] |= ((next_attribute_ >> 1) & 0x01) * 0xff;
+	attribute_queue_[0] |= ((next_attribute_ >> 0) & 0x1) * 0xff;
+	attribute_queue_[1] |= ((next_attribute_ >> 1) & 0x1) * 0xff;
 }
 
 
@@ -1028,13 +1040,14 @@ update_shift_registers_render()
 // Returns:
 //   Nothing.
 // -----------------------------------------------------------------------------
-void 
+void
 update_shift_registers_idle()
 {
 	pattern_queue_[0] <<= 8;
 	pattern_queue_[1] <<= 8;
 	attribute_queue_[0] <<= 8;
 	attribute_queue_[1] <<= 8;
+
 	update_shift_registers_render();
 }
 
@@ -1051,7 +1064,7 @@ update_shift_registers_idle()
 // Returns:
 //   Nothing.
 // -----------------------------------------------------------------------------
-void 
+void
 update_x_scroll()
 {
 	vram_address_ = (vram_address_ & ~0b00000100'00011111) | (nametable_ & 0b00000100'00011111);
@@ -1070,7 +1083,7 @@ update_x_scroll()
 //   Nothing.
 // -----------------------------------------------------------------------------
 void
-update_sprite_registers() 
+update_sprite_registers()
 {
 	sprite_address_ = 0;
 }
@@ -1088,7 +1101,7 @@ update_sprite_registers()
 // Returns:
 //   Nothing.
 // -----------------------------------------------------------------------------
-void 
+void
 update_vram_address()
 {
 	vram_address_ = (vram_address_ & ~0b01111011'11100000) | (nametable_ & 0b01111011'11100000);
@@ -1107,7 +1120,7 @@ update_vram_address()
 // Returns:
 //   true while the PPU is in the rendering range.
 // -----------------------------------------------------------------------------
-bool 
+bool
 rendering()
 {
 	return vpos_ <= 240;
@@ -1126,7 +1139,7 @@ rendering()
 // Returns:
 //   Nothing.
 // -----------------------------------------------------------------------------
-void 
+void
 increment_vram_address()
 {
 	if (rendering() && ppu_mask_.screen_enabled) {
@@ -1206,7 +1219,7 @@ clock_ppu (const nes::ppu::scanline_prerender &)
 		if (hpos_ < 1) {
 			// idle
 		} else if (hpos_ < 257) {
-			switch (hpos_ & 0x07) {
+			switch (hpos_ & 0x7) {
 			case 1:
 				evaluate_sprites_odd();
 				open_tile_index();
@@ -1254,14 +1267,13 @@ clock_ppu (const nes::ppu::scanline_prerender &)
 				clock_y();
 			}
 		} else if (hpos_ < 281) {
-
 			if (UNLIKELY(hpos_ == 257)) {
 				update_x_scroll();
 			}
 
 			update_sprite_registers();
 
-			switch (hpos_ & 0x07) {
+			switch (hpos_ & 0x7) {
 			case 1:
 				open_tile_index();
 				break;
@@ -1279,31 +1291,39 @@ clock_ppu (const nes::ppu::scanline_prerender &)
 				break;
 
 			case 5:
-				if (ppu_control_.large_sprites)
+				if (ppu_control_.large_sprites) {
 					open_sprite_pattern<size_16px_t, pattern_0_t>();
-				else
+				} else {
 					open_sprite_pattern<size_8px_t, pattern_0_t>();
+				}
+
 				break;
 
 			case 6:
-				if (ppu_control_.large_sprites)
+				if (ppu_control_.large_sprites) {
 					read_sprite_pattern<size_16px_t, pattern_0_t>();
-				else
+				} else {
 					read_sprite_pattern<size_8px_t, pattern_0_t>();
+				}
+
 				break;
 
 			case 7:
-				if (ppu_control_.large_sprites)
+				if (ppu_control_.large_sprites) {
 					open_sprite_pattern<size_16px_t, pattern_1_t>();
-				else
+				} else {
 					open_sprite_pattern<size_8px_t, pattern_1_t>();
+				}
+
 				break;
 
 			case 0:
-				if (ppu_control_.large_sprites)
+				if (ppu_control_.large_sprites) {
 					read_sprite_pattern<size_16px_t, pattern_1_t>();
-				else
+				} else {
 					read_sprite_pattern<size_8px_t, pattern_1_t>();
+				}
+
 				break;
 			}
 
@@ -1330,31 +1350,39 @@ clock_ppu (const nes::ppu::scanline_prerender &)
 				break;
 
 			case 5:
-				if (ppu_control_.large_sprites)
+				if (ppu_control_.large_sprites) {
 					open_sprite_pattern<size_16px_t, pattern_0_t>();
-				else
+				} else {
 					open_sprite_pattern<size_8px_t, pattern_0_t>();
+				}
+
 				break;
 
 			case 6:
-				if (ppu_control_.large_sprites)
+				if (ppu_control_.large_sprites) {
 					read_sprite_pattern<size_16px_t, pattern_0_t>();
-				else
+				} else {
 					read_sprite_pattern<size_8px_t, pattern_0_t>();
+				}
+
 				break;
 
 			case 7:
-				if (ppu_control_.large_sprites)
+				if (ppu_control_.large_sprites) {
 					open_sprite_pattern<size_16px_t, pattern_1_t>();
-				else
+				} else {
 					open_sprite_pattern<size_8px_t, pattern_1_t>();
+				}
+
 				break;
 
 			case 0:
-				if (ppu_control_.large_sprites)
+				if (ppu_control_.large_sprites) {
 					read_sprite_pattern<size_16px_t, pattern_1_t>();
-				else
+				} else {
 					read_sprite_pattern<size_8px_t, pattern_1_t>();
+				}
+
 				break;
 			}
 
@@ -1379,31 +1407,39 @@ clock_ppu (const nes::ppu::scanline_prerender &)
 				break;
 
 			case 5:
-				if (ppu_control_.large_sprites)
+				if (ppu_control_.large_sprites) {
 					open_sprite_pattern<size_16px_t, pattern_0_t>();
-				else
+				} else {
 					open_sprite_pattern<size_8px_t, pattern_0_t>();
+				}
+
 				break;
 
 			case 6:
-				if (ppu_control_.large_sprites)
+				if (ppu_control_.large_sprites) {
 					read_sprite_pattern<size_16px_t, pattern_0_t>();
-				else
+				} else {
 					read_sprite_pattern<size_8px_t, pattern_0_t>();
+				}
+
 				break;
 
 			case 7:
-				if (ppu_control_.large_sprites)
+				if (ppu_control_.large_sprites) {
 					open_sprite_pattern<size_16px_t, pattern_1_t>();
-				else
+				} else {
 					open_sprite_pattern<size_8px_t, pattern_1_t>();
+				}
+
 				break;
 
 			case 0:
-				if (ppu_control_.large_sprites)
+				if (ppu_control_.large_sprites) {
 					read_sprite_pattern<size_16px_t, pattern_1_t>();
-				else
+				} else {
 					read_sprite_pattern<size_8px_t, pattern_1_t>();
+				}
+
 				break;
 			}
 
@@ -1511,186 +1547,194 @@ clock_ppu (const nes::ppu::scanline_prerender &)
 //   Nothing.
 // -----------------------------------------------------------------------------
 void
-clock_ppu (const nes::ppu::scanline_render &target)
+clock_ppu(const nes::ppu::scanline_render &target)
 {
-	clock_ppu_mask_delay();
+    clock_ppu_mask_delay();
 
-	if (UNLIKELY(!ppu_mask_.screen_enabled)) {
-		if (hpos_ < 1) {
-			// idle
-		} else if (hpos_ < 257) {
-			target.buffer[hpos_ - 1] = render_blank_pixel();
-			target.buffer[hpos_ - 1] |= (ppu_mask_.intensity << 6);
-		} else {
-			// idle
-		}
-	} else {
-		if (hpos_ < 1) {
-			if (UNLIKELY(vpos_ == 1 && odd_frame_)) {
-				read_tile_index();
-			}
-		} else if (hpos_ < 257) {
-			target.buffer[hpos_ - 1] = render_pixel();
-			target.buffer[hpos_ - 1] |= (ppu_mask_.intensity << 6);
+    if (UNLIKELY(!ppu_mask_.screen_enabled)) {
+        if (hpos_ < 1) {
+            // idle
+        } else if (hpos_ < 257) {
+            target.buffer[hpos_ - 1] = render_blank_pixel();
+            target.buffer[hpos_ - 1] |= (ppu_mask_.intensity << 6);
+        } else {
+            // idle
+        }
+    } else {
+        if (hpos_ < 1) {
+            if (UNLIKELY(vpos_ == 1 && odd_frame_)) {
+                read_tile_index();
+            }
+        } else if (hpos_ < 257) {
+            target.buffer[hpos_ - 1] = render_pixel();
+            target.buffer[hpos_ - 1] |= (ppu_mask_.intensity << 6);
 
-			switch (hpos_ & 0x07) {
-			case 1:
-				evaluate_sprites_odd();
-				open_tile_index();
-				break;
+            switch (hpos_ & 0x07) {
+            case 1:
+                evaluate_sprites_odd();
+                open_tile_index();
+                break;
 
-			case 2:
-				evaluate_sprites_even();
-				read_tile_index();
-				break;
+            case 2:
+                evaluate_sprites_even();
+                read_tile_index();
+                break;
 
-			case 3:
-				evaluate_sprites_odd();
-				open_background_attribute();
-				break;
+            case 3:
+                evaluate_sprites_odd();
+                open_background_attribute();
+                break;
 
-			case 4:
-				evaluate_sprites_even();
-				read_background_attribute();
-				break;
+            case 4:
+                evaluate_sprites_even();
+                read_background_attribute();
+                break;
 
-			case 5:
-				evaluate_sprites_odd();
-				open_background_pattern<pattern_0_t>();
-				break;
+            case 5:
+                evaluate_sprites_odd();
+                open_background_pattern<pattern_0_t>();
+                break;
 
-			case 6:
-				evaluate_sprites_even();
-				read_background_pattern<pattern_0_t>();
-				break;
+            case 6:
+                evaluate_sprites_even();
+                read_background_pattern<pattern_0_t>();
+                break;
 
-			case 7:
-				evaluate_sprites_odd();
-				open_background_pattern<pattern_1_t>();
-				break;
+            case 7:
+                evaluate_sprites_odd();
+                open_background_pattern<pattern_1_t>();
+                break;
 
-			case 0:
-				evaluate_sprites_even();
-				read_background_pattern<pattern_1_t>();
-				update_shift_registers_render();
-				clock_x();
-				break;
-			}
+            case 0:
+                evaluate_sprites_even();
+                read_background_pattern<pattern_1_t>();
+                update_shift_registers_render();
+                clock_x();
+                break;
+            }
 
-			if (UNLIKELY(hpos_ == 256)) {
-				clock_y();
-			}
-		} else if (hpos_ < 321) {
-			if (UNLIKELY(hpos_ == 257)) {
-				update_x_scroll();
-			}
+            if (UNLIKELY(hpos_ == 256)) {
+                clock_y();
+            }
+        } else if (hpos_ < 321) {
+            if (UNLIKELY(hpos_ == 257)) {
+                update_x_scroll();
+            }
 
-			update_sprite_registers();
+            update_sprite_registers();
 
-			switch (hpos_ & 0x07) {
-			case 1:
-				open_tile_index();
-				break;
+            switch (hpos_ & 0x07) {
+            case 1:
+                open_tile_index();
+                break;
 
-			case 2:
-				read_tile_index();
-				break;
+            case 2:
+                read_tile_index();
+                break;
 
-			case 3:
-				open_background_attribute();
-				break;
+            case 3:
+                open_background_attribute();
+                break;
 
-			case 4:
-				read_background_attribute();
-				break;
+            case 4:
+                read_background_attribute();
+                break;
 
-			case 5:
-				if (ppu_control_.large_sprites)
-					open_sprite_pattern<size_16px_t, pattern_0_t>();
-				else
-					open_sprite_pattern<size_8px_t, pattern_0_t>();
-				break;
+            case 5:
+                if (ppu_control_.large_sprites) {
+                    open_sprite_pattern<size_16px_t, pattern_0_t>();
+                } else {
+                    open_sprite_pattern<size_8px_t, pattern_0_t>();
+                }
 
-			case 6:
-				if (ppu_control_.large_sprites)
-					read_sprite_pattern<size_16px_t, pattern_0_t>();
-				else
-					read_sprite_pattern<size_8px_t, pattern_0_t>();
-				break;
+                break;
 
-			case 7:
-				if (ppu_control_.large_sprites)
-					open_sprite_pattern<size_16px_t, pattern_1_t>();
-				else
-					open_sprite_pattern<size_8px_t, pattern_1_t>();
-				break;
+            case 6:
+                if (ppu_control_.large_sprites) {
+                    read_sprite_pattern<size_16px_t, pattern_0_t>();
+                } else {
+                    read_sprite_pattern<size_8px_t, pattern_0_t>();
+                }
 
-			case 0:
-				if (ppu_control_.large_sprites)
-					read_sprite_pattern<size_16px_t, pattern_1_t>();
-				else
-					read_sprite_pattern<size_8px_t, pattern_1_t>();
-				break;
-			}
-		} else if (hpos_ < 337) {
-			switch (hpos_ & 0x07) {
-			case 1:
-				open_tile_index();
-				break;
+                break;
 
-			case 2:
-				read_tile_index();
-				break;
+            case 7:
+                if (ppu_control_.large_sprites) {
+                    open_sprite_pattern<size_16px_t, pattern_1_t>();
+                } else {
+                    open_sprite_pattern<size_8px_t, pattern_1_t>();
+                }
 
-			case 3:
-				open_background_attribute();
-				break;
+                break;
 
-			case 4:
-				read_background_attribute();
-				break;
+            case 0:
+                if (ppu_control_.large_sprites) {
+                    read_sprite_pattern<size_16px_t, pattern_1_t>();
+                } else {
+                    read_sprite_pattern<size_8px_t, pattern_1_t>();
+                }
 
-			case 5:
-				open_background_pattern<pattern_0_t>();
-				break;
+                break;
+            }
+        } else if (hpos_ < 337) {
+            switch (hpos_ & 0x07) {
+            case 1:
+                open_tile_index();
+                break;
 
-			case 6:
-				read_background_pattern<pattern_0_t>();
-				break;
+            case 2:
+                read_tile_index();
+                break;
 
-			case 7:
-				open_background_pattern<pattern_1_t>();
-				break;
+            case 3:
+                open_background_attribute();
+                break;
 
-			case 0:
-				read_background_pattern<pattern_1_t>();
-				update_shift_registers_idle();
-				clock_x();
-				break;
-			}
-		} else {
-			switch (hpos_) {
-			case 337:
-				open_tile_index();
-				break;
+            case 4:
+                read_background_attribute();
+                break;
 
-			case 338:
-				read_tile_index();
-				break;
+            case 5:
+                open_background_pattern<pattern_0_t>();
+                break;
 
-			case 339:
-				open_tile_index();
-				break;
+            case 6:
+                read_background_pattern<pattern_0_t>();
+                break;
 
-			case 340:
-				read_tile_index();
-				break;
+            case 7:
+                open_background_pattern<pattern_1_t>();
+                break;
 
-			default:
-				abort();
-			}
-		}
-	}
+            case 0:
+                read_background_pattern<pattern_1_t>();
+                update_shift_registers_idle();
+                clock_x();
+                break;
+            }
+        } else {
+            switch (hpos_) {
+            case 337:
+                open_tile_index();
+                break;
+
+            case 338:
+                read_tile_index();
+                break;
+
+            case 339:
+                open_tile_index();
+                break;
+
+            case 340:
+                read_tile_index();
+                break;
+
+            default:
+                abort();
+            }
+        }
+    }
 }
 
 
@@ -1706,8 +1750,8 @@ clock_ppu (const nes::ppu::scanline_render &target)
 // Returns:
 //   Nothing.
 // -----------------------------------------------------------------------------
-void 
-clock_ppu (const nes::ppu::scanline_postrender &) 
+void
+clock_ppu (const nes::ppu::scanline_postrender &)
 {
 	clock_ppu_mask_delay();
 	// no-op
@@ -1730,9 +1774,9 @@ void
 clock_ppu (const nes::ppu::scanline_vblank &)
 {
 	clock_ppu_mask_delay();
-	
-	// eli: really?
+
 	// vpos_ == 242 is treated as "line 241 in theory"
+	// eli: really?
 	if (UNLIKELY(vpos_ == 242)) {
 		switch (hpos_) {
 		case 1:
@@ -1764,8 +1808,8 @@ void
 start_frame()
 {
 	frame_counter_++;
-	
 	vpos_ = 0;
+
 	nes::apu::start_frame();
 }
 
@@ -1786,8 +1830,8 @@ void
 end_frame()
 {
 	odd_frame_ = !odd_frame_;
-
 	latch_ += 0x100;
+
 	if (latch_ > 0x3c00) {
 		latch_ = 0;
 	}
@@ -1889,7 +1933,6 @@ execute_scanline_impl(const T &target)
     }
 
     while (hpos_ < kCyclesPerScanline) {
-
         /*
          * Sample the CPU IRQ input before PPU phase 2 executes.
          *
@@ -1960,8 +2003,8 @@ execute_scanline_impl(const T &target)
 }
 
 
-
 } // end anonymous namespace
+
 
 //------------------------------------------------------------------------------
 // Public API
@@ -2029,7 +2072,7 @@ reset (nes::reset_type type)
 	pending_ppu_mask_ 	  = 0;
 	ppu_mask_delay_   	  = 0;
 	sPendingCpuSlot 	  = false;
-	
+
 	std::cout << "PPU reset complete" << std::endl;
 }
 
@@ -2050,7 +2093,7 @@ void
 write2000 (uint8_t value)
 {
 	log_write(0x2000, value);
-	
+
 	latch_ = value;
 
 	if (write_block_) {
@@ -2133,10 +2176,10 @@ write2001 (uint8_t value)
 // -----------------------------------------------------------------------------
 void
 write2002 (uint8_t value)
-{ 
+{
 	log_write(0x2002, value);
-	
-	latch_ = value; 
+
+	latch_ = value;
 }
 
 
@@ -2155,7 +2198,7 @@ void
 write2003 (uint8_t value)
 {
 	log_write(0x2003, value);
-	
+
 	latch_          = value;
 	sprite_address_ = value;
 }
@@ -2172,11 +2215,12 @@ write2003 (uint8_t value)
 // Returns:
 //   Nothing.
 // -----------------------------------------------------------------------------
-void 
+void
 write2004 (uint8_t value)
 {
+	// don't log these writes
 	//log_write(0x2004, value);
-	
+
 	latch_ = value;
 	sprite_ram_[sprite_address_++] = value;
 }
@@ -2197,7 +2241,7 @@ void
 write2005 (uint8_t value)
 {
 	log_write(0x2005, value);
-	
+
 	latch_ = value;
 
 	if (write_block_) {
@@ -2233,7 +2277,7 @@ void
 write2006 (uint8_t value)
 {
 	log_write(0x2006, value);
-	
+
 	latch_ = value;
 
 	if (write_block_) {
@@ -2270,7 +2314,7 @@ void
 write2007 (uint8_t value)
 {
 	log_write(0x2007, value);
-	
+
 	latch_ = value;
 
 	const uint_least16_t temp_address = vram_address_ & 0b00111111'11111111;
@@ -2303,9 +2347,9 @@ write2007 (uint8_t value)
 // Returns:
 //   Current PPU I/O latch value.
 // -----------------------------------------------------------------------------
-uint8_t 
-read200x() 
-{ 
+uint8_t
+read200x()
+{
 	return static_cast<uint8_t>(latch_);
 }
 
@@ -2455,11 +2499,11 @@ read2007()
 // Returns:
 //   Nothing.
 // -----------------------------------------------------------------------------
-void 
+void
 write4014 (uint8_t value)
 {
 	log_write(0x4014, value);
-	
+
 	const auto sprite_addr = static_cast<uint_least16_t>(value << 8);
 	cpu::schedule_spr_dma(write2004, sprite_addr, 256);
 }
@@ -2575,7 +2619,7 @@ scroll_state()
 // -----------------------------------------------------------------------------
 uint16_t
 vram_address()
-{ 
+{
 	return static_cast<uint16_t>(vram_address_);
 }
 
@@ -2591,9 +2635,9 @@ vram_address()
 // Returns:
 //   Current temporary VRAM address.
 // -----------------------------------------------------------------------------
-uint16_t 
+uint16_t
 temp_address()
-{ 
+{
 	return static_cast<uint16_t>(nametable_);
 }
 
@@ -2610,9 +2654,9 @@ temp_address()
 //   Current fine-X scroll value.
 // -----------------------------------------------------------------------------
 uint8_t
-fine_x() 
-{ 
-	return tile_offset_; 
+fine_x()
+{
+	return tile_offset_;
 }
 
 
@@ -2633,8 +2677,8 @@ fine_x()
 //   Current PPU cycle count.
 // -----------------------------------------------------------------------------
 uint64_t
-cycle_count() 
-{ 
+cycle_count()
+{
 	return ppu_cycle_;
 }
 
@@ -2650,10 +2694,10 @@ cycle_count()
 // Returns:
 //   Current horizontal dot.
 // -----------------------------------------------------------------------------
-uint_least16_t 
-hpos()  	
-{ 
-	return hpos_; 					  	
+uint_least16_t
+hpos()
+{
+	return hpos_;
 }
 
 
@@ -2668,10 +2712,10 @@ hpos()
 // Returns:
 //   Current scanline.
 // -----------------------------------------------------------------------------
-uint_least16_t 
+uint_least16_t
 vpos()
-{ 
-	return vpos_; 						
+{
+	return vpos_;
 }
 
 
@@ -2688,7 +2732,7 @@ vpos()
 // -----------------------------------------------------------------------------
 uint8_t
 ppuctrl()
-{ 
+{
 	return ppu_control_.raw;
 }
 
@@ -2706,7 +2750,7 @@ ppuctrl()
 // -----------------------------------------------------------------------------
 uint8_t
 ppumask()
-{ 
+{
 	return ppu_mask_.raw;
 }
 
@@ -2724,7 +2768,7 @@ ppumask()
 // -----------------------------------------------------------------------------
 uint8_t
 ppustatus()
-{ 
+{
 	return status_.raw;
 }
 
@@ -2742,7 +2786,7 @@ ppustatus()
 // -----------------------------------------------------------------------------
 uint16_t
 dot()
-{ 
+{
 	return static_cast<uint16_t>(hpos_);
 }
 
@@ -2758,9 +2802,9 @@ dot()
 // Returns:
 //   Current PPU scanline.
 // -----------------------------------------------------------------------------
-uint16_t 
+uint16_t
 scanline()
-{ 
+{
 	return static_cast<uint16_t>(vpos_);
 }
 
@@ -3088,9 +3132,6 @@ debug_read_memory (uint16_t address)
 // Returns:
 //   Nothing.
 // -----------------------------------------------------------------------------
-
-
-
 void
 debug_step_dot()
 {
@@ -3150,11 +3191,7 @@ debug_step_dot()
     if (vpos_ == 0) {
         clock_ppu(nes::ppu::scanline_prerender{});
     } else if (vpos_ >= 1 && vpos_ <= 240) {
-        clock_ppu(
-            nes::ppu::scanline_render(
-                nes::frame_scanline_buffer()
-            )
-        );
+        clock_ppu(nes::ppu::scanline_render(nes::frame_scanline_buffer()));
     } else if (vpos_ == 241) {
         clock_ppu(nes::ppu::scanline_postrender{});
     } else {

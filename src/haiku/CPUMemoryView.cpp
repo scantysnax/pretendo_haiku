@@ -171,6 +171,13 @@ CPUMemoryView::AttachedToWindow()
 //
 // Updates the memory scrollbar layout when the viewer is resized.
 //
+// Automatic instruction following is reevaluated after the scrollbar layout
+// has been updated so the current instruction remains visible when the
+// viewport becomes smaller.
+//
+// When automatic following is disabled, the existing memory-view position
+// is preserved subject to the normal scrollbar range constraints.
+//
 // Parameters:
 //   width  - New view width.
 //   height - New view height.
@@ -184,6 +191,9 @@ CPUMemoryView::FrameResized (float width, float height)
 	BView::FrameResized(width, height);
 
 	LayoutScrollBar();
+
+	FollowCurrentInstruction();
+
 	Invalidate();
 }
 
@@ -236,6 +246,13 @@ CPUMemoryView::Draw (BRect updateRect)
 // Refreshes the live CPU memory display and keeps transient hover inspection
 // synchronized with the mouse position.
 //
+// When automatic instruction following is enabled, the memory viewport is
+// repositioned as necessary while emulator execution is paused.
+//
+// Instruction following is evaluated before checking whether the CPU Memory
+// window is active.  This allows the memory viewer to follow instructions
+// while stepping from another debugger window.
+//
 // The memory display itself continues to refresh whenever a ROM is loaded,
 // regardless of whether the CPU Memory window is active.  Hover tracking is
 // performed only while the window is active.
@@ -261,6 +278,12 @@ CPUMemoryView::Pulse()
 	if (!window) {
 		return;
 	}
+
+	/*
+	 * Automatic instruction following must remain available while
+	 * another debugger window has keyboard focus.
+	 */
+	FollowCurrentInstruction();
 
 	if (!window->IsActive()) {
 		if (fHasHoveredAddress) {
@@ -310,6 +333,10 @@ CPUMemoryView::Pulse()
 // Clicking the currently locked byte again releases the lock and returns the
 // inspector to normal hover behavior.
 //
+// Locking a memory byte disables automatic instruction following so the
+// selected memory region remains available for inspection.  Releasing the
+// lock does not change the current follow-mode setting.
+//
 // Mouse inspection is disabled while no ROM is loaded so an address selected
 // from the empty memory panel cannot survive into a subsequently loaded ROM.
 //
@@ -350,8 +377,11 @@ CPUMemoryView::MouseDown (BPoint where)
 	}
 
 	/*
-	 * Lock the newly selected byte.
+	 * Lock the newly selected byte and disable automatic instruction
+	 * following so the inspected memory region remains visible.
 	 */
+	fFollowInstruction = false;
+
 	fLockedAddress = address;
 	fHasLockedAddress = true;
 
@@ -577,8 +607,19 @@ CPUMemoryView::AddressForPoint (BPoint where, uint16 &address) const
 // Draws the CPU memory viewer title, current base address, region label, CPU
 // register summary, current decoded instruction, current instruction target,
 // stack pointer summary, interrupt vector targets, inspected-byte information,
-// keyboard shortcuts, and a compact graphical color key.  Debug values are
-// drawn with a fixed-width font so hexadecimal values align clearly.
+// keyboard shortcuts, follow-mode status, and a compact graphical color key.
+// Debug values are drawn with a fixed-width font so hexadecimal values align
+// clearly.
+//
+// The register summary displays the actual CPU program counter, while the
+// decoded instruction uses the effective instruction starting address.
+// This preserves correct instruction decoding when the CPU is stopped in
+// the middle of an instruction and PC points to an operand or another
+// intermediate address.
+//
+// The follow-mode indicator distinguishes disabled, active, and temporarily
+// suspended instruction following.  Following remains enabled while normal
+// execution is running but automatic viewport navigation is suspended.
 //
 // The 6502 stack pointer points to the next free stack slot.  The byte most
 // recently pushed is normally at SP + 1 within page $0100, so the stack summary
@@ -614,6 +655,32 @@ CPUMemoryView::DrawHeaderPanel()
 	const float selectedY = panel.top + 126.0f;
 	const float helpY = panel.top + 148.0f;
 
+	/*
+	 * Display the current follow-mode setting in the upper-right
+	 * portion of the header panel.
+	 */
+	SetFont(&uiFont);
+
+	const char *followText = "Follow: OFF";
+
+	if (!fFollowInstruction) {
+		SetHighColor(80, 80, 80);
+	} else if (HasROMLoaded() && fParent &&
+			fParent->IsEmulatorRunning() &&
+			fParent->IsEmulatorPaused()) {
+		followText = "Follow: ON";
+		SetHighColor(0, 100, 0);
+	} else {
+		followText = "Follow: WAITING";
+		SetHighColor(150, 100, 0);
+	}
+
+	const float followX = panel.right - 10.0f -
+			uiFont.StringWidth(followText);
+	const float followY = panel.top + 16.0f;
+
+	DrawString(followText, BPoint(followX, followY));
+
 	BString s;
 
 	SetFont(&fixed);
@@ -623,7 +690,7 @@ CPUMemoryView::DrawHeaderPanel()
 		nes::cpu::cpu_state_t state = nes::cpu::debug_state();
 
 		const uint16 stackSlotAddress = static_cast<uint16>(0x100 | state.s);
-		cpu_disasm_line_t pcLine = DisassembleCPU(state.pc);
+		cpu_disasm_line_t pcLine = DisassembleCPU(state.instruction_address);
 		uint16 instructionLength = pcLine.length;
 
 		if (instructionLength == 0) {
@@ -633,8 +700,8 @@ CPUMemoryView::DrawHeaderPanel()
 		}
 
 		s.SetToFormat("Base:$%04X  %-15s  PC:$%04X  Length:%u   Stack:$%02X($%04X)  A:$%02X  X:$%02X  Y:$%02X  P:$%02X",
-					  fBaseAddress, RegionLabel(fBaseAddress), state.pc, instructionLength, state.s, stackSlotAddress,
-					  state.a, state.x, state.y, state.p);
+				fBaseAddress, RegionLabel(fBaseAddress), state.pc, instructionLength, state.s, stackSlotAddress,
+				state.a, state.x, state.y, state.p);
 		DrawString(s.String(), BPoint(textX, statusY));
 
 		BString byteText;
@@ -676,7 +743,7 @@ CPUMemoryView::DrawHeaderPanel()
 		const uint8 stackValue4 = nes::bus::debug_read_memory(stackAddress4);
 
 		s.SetToFormat("Stack:  Slot:$%04X  Top:$%04X  +1:$%02X  +2:$%02X  +3:$%02X  +4:$%02X",
-					  stackSlotAddress, stackAddress1, stackValue1, stackValue2, stackValue3, stackValue4);
+				stackSlotAddress, stackAddress1, stackValue1, stackValue2, stackValue3, stackValue4);
 		SetHighColor(70, 60, 40);
 		DrawString(s.String(), BPoint(textX, stackY));
 		DrawSelectedByteInfo(textX, selectedY);
@@ -690,11 +757,12 @@ CPUMemoryView::DrawHeaderPanel()
 	SetFont(&uiFont);
 	SetHighColor(90, 90, 90);
 
-	DrawString("Arrows: scroll   PageUp/PageDown: page   "
-			   "C: PC   E: target   K: stack ptr   "
-			   "Z: zero page   S: stack page   R: RAM   "
-			   "P: PPU   A: APU   G: PRG   V: vectors",
-			   BPoint(textX, helpY));
+	DrawString("F: follow   Arrows: scroll   PgUp/PgDn: page   "
+			"C: PC   E: target   K: stack ptr   "
+			"Z: zero page   S: stack page   R: RAM   "
+			"P: PPU   A: APU   G: PRG   V: vectors",
+			BPoint(textX, helpY));
+
 	DrawColorLegend(BRect(textX, panel.top + 154.0f, panel.right - 10.0f, panel.bottom - 4.0f));
 
 	SetFont(&prevFont);
@@ -724,34 +792,39 @@ CPUMemoryView::DrawNoROMMessage (BRect panel)
 // -----------------------------------------------------------------------------
 // CPUMemoryView::DrawByteCell
 //
-// Draws one hexadecimal byte in the memory grid.  The current PC opcode byte is
-// highlighted strongly, the remaining bytes of the current instruction are
-// highlighted with a distinct lighter orange, and the current stack pointer byte
-// is highlighted blue.
+// Draws one hexadecimal byte in the memory grid.  The current instruction's
+// opcode byte is highlighted strongly, the remaining instruction bytes are
+// highlighted with a distinct lighter orange, and the current stack pointer
+// byte is highlighted blue.
+//
+// Instruction highlighting is based on the effective instruction starting
+// address rather than the raw program counter.  This allows the opcode and
+// operand bytes to remain correctly highlighted while the CPU is executing
+// an instruction.
 //
 // Parameters:
-//   x           - Left position for the byte text.
-//   y           - Baseline position for the byte text.
-//   address     - CPU address represented by this byte.
-//   value       - Byte value to draw.
-//   isPC        - true if this byte is the current program counter.
-//   isPCOperand - true if this byte is part of the current instruction operand.
-//   isSP        - true if this byte is at the current stack pointer address.
+//   x         - Left position for the byte text.
+//   y         - Baseline position for the byte text.
+//   address   - CPU address represented by this byte.
+//   value     - Byte value to draw.
+//   isOpcode  - true if this byte is the current instruction opcode.
+//   isOperand - true if this byte is part of the current instruction operand.
+//   isSP      - true if this byte is at the current stack pointer address.
 //
 // Returns:
 //   Nothing.
 // -----------------------------------------------------------------------------
 void
-CPUMemoryView::DrawByteCell (float x, float y, uint16 address, uint8 value, bool isPC, bool isPCOperand, bool isSP)
+CPUMemoryView::DrawByteCell (float x, float y, uint16 address, uint8 value, bool isOpcode, bool isOperand, bool isSP)
 {
 	(void)address;
 
 	const BRect cellRect(x - 3.0f, y - 12.0f, x + 18.0f, y + 3.0f);
 
-	if (isPC || isPCOperand || isSP) {
-		if (isPC) {
+	if (isOpcode || isOperand || isSP) {
+		if (isOpcode) {
 			SetHighColor(255, 190, 95);
-		} else if (isPCOperand) {
+		} else if (isOperand) {
 			SetHighColor(255, 220, 150);
 		} else {
 			SetHighColor(195, 220, 255);
@@ -759,9 +832,9 @@ CPUMemoryView::DrawByteCell (float x, float y, uint16 address, uint8 value, bool
 
 		FillRect(cellRect);
 
-		if (isPC) {
+		if (isOpcode) {
 			SetHighColor(150, 80, 0);
-		} else if (isPCOperand) {
+		} else if (isOperand) {
 			SetHighColor(180, 110, 20);
 		} else {
 			SetHighColor(50, 100, 170);
@@ -773,9 +846,9 @@ CPUMemoryView::DrawByteCell (float x, float y, uint16 address, uint8 value, bool
 	BString byteText;
 	byteText.SetToFormat("%02X", value);
 
-	if (isPC) {
+	if (isOpcode) {
 		SetHighColor(90, 45, 0);
-	} else if (isPCOperand) {
+	} else if (isOperand) {
 		SetHighColor(120, 70, 0);
 	} else if (isSP) {
 		SetHighColor(0, 60, 130);
@@ -796,8 +869,12 @@ CPUMemoryView::DrawByteCell (float x, float y, uint16 address, uint8 value, bool
 // trigger normal memory/register side effects.
 //
 // Each memory row receives a soft region-based background color.  Row addresses
-// use darker companion region colors, while individual PC, operand, SP, target,
-// hover, and locked-byte indicators remain visually independent.
+// use darker companion region colors, while individual opcode, operand, SP,
+// target, hover, and locked-byte indicators remain visually independent.
+//
+// Instruction highlighting uses the effective instruction starting address
+// rather than the raw program counter.  This preserves correct opcode and
+// operand highlighting when execution stops in the middle of an instruction.
 //
 // Instruction-byte addresses are calculated with 16-bit wrapping so an
 // instruction beginning near $FFFF correctly continues at $0000.
@@ -816,14 +893,14 @@ void
 CPUMemoryView::DrawMemoryPanel()
 {
 	const float rightEdge = (fScrollBar && !fScrollBar->IsHidden())
-						  ? fScrollBar->Frame().left - 4.0f : Bounds().right - 4.0f;
+			? fScrollBar->Frame().left - 4.0f : Bounds().right - 4.0f;
 
 	BRect panel(4.0f, 202.0f, rightEdge, Bounds().bottom - 8.0f);
 	::DrawDebugPanel(this, panel, "Memory");
 
 	SetHighColor(216, 216, 216);
 	FillRect(BRect(panel.left + 6.0f, panel.top + 24.0f,
-				   panel.right - 6.0f, panel.bottom - 6.0f));
+			panel.right - 6.0f, panel.bottom - 6.0f));
 
 	if (!HasROMLoaded()) {
 		DrawNoROMMessage(panel);
@@ -832,38 +909,38 @@ CPUMemoryView::DrawMemoryPanel()
 
 	nes::cpu::cpu_state_t state = nes::cpu::debug_state();
 
-	const uint16 pcAddress = state.pc;
+	const uint16 instructionAddress = state.instruction_address;
 	const uint16 spAddress = static_cast<uint16>(0x100 | state.s);
 
-	cpu_disasm_line_t pcLine = DisassembleCPU(pcAddress);
+	cpu_disasm_line_t instructionLine = DisassembleCPU(instructionAddress);
 
-	uint16 pcInstructionLength = pcLine.length;
+	uint16 instructionLength = instructionLine.length;
 
-	if (pcInstructionLength == 0) {
-		pcInstructionLength = 1;
-	} else if (pcInstructionLength > 3) {
-		pcInstructionLength = 3;
+	if (instructionLength == 0) {
+		instructionLength = 1;
+	} else if (instructionLength > 3) {
+		instructionLength = 3;
 	}
 
 	/*
 	 * Determine the actual 16-bit addresses occupied by the instruction.
 	 *
-	 * Using uint16 arithmetic here intentionally allows:
+	 * Converting the resulting addresses to uint16 intentionally allows:
 	 *
 	 *     $FFFF + 1 -> $0000
 	 *     $FFFF + 2 -> $0001
 	 *
 	 * which matches the CPU's address-bus wrapping.
 	 */
-	const uint16 pcOperandAddress1 = static_cast<uint16>(pcAddress + 1);
-	const uint16 pcOperandAddress2 = static_cast<uint16>(pcAddress + 2);
+	const uint16 operandAddress1 = static_cast<uint16>(instructionAddress + 1);
+	const uint16 operandAddress2 = static_cast<uint16>(instructionAddress + 2);
 
 	auto isInstructionOperand = [&](uint16 address) {
-		if ((pcInstructionLength >= 2) && (address == pcOperandAddress1)) {
+		if ((instructionLength >= 2) && (address == operandAddress1)) {
 			return true;
 		}
 
-		if ((pcInstructionLength >= 3) && (address == pcOperandAddress2)) {
+		if ((instructionLength >= 3) && (address == operandAddress2)) {
 			return true;
 		}
 
@@ -923,27 +1000,6 @@ CPUMemoryView::DrawMemoryPanel()
 		}
 
 		const uint16 address = static_cast<uint16>(memoryRow << 4);
-		const uint16 rowStart = address;
-		const uint16 rowEnd = static_cast<uint16>(address + 15);
-
-		/*
-		 * Check whether any byte belonging to the current instruction lies
-		 * inside this memory row.  Testing explicit wrapped addresses avoids
-		 * the $FFFF->$0000 boundary problem of a linear numeric range.
-		 */
-		bool pcInRow = false;
-
-		if ((pcAddress >= rowStart) && (pcAddress <= rowEnd)) {
-			pcInRow = true;
-		}
-
-		if ((!pcInRow) && (pcInstructionLength >= 2) && (pcOperandAddress1 >= rowStart) && (pcOperandAddress1 <= rowEnd)) {
-			pcInRow = true;
-		}
-
-		if ((!pcInRow) && (pcInstructionLength >= 3) && (pcOperandAddress2 >= rowStart) && (pcOperandAddress2 <= rowEnd)) {
-			pcInRow = true;
-		}
 
 		const bool stackRow = (address >= 0x100) && (address <= 0x1ff);
 		const bool ppuRegisterRow = (address >= 0x2000) && (address <= 0x3fff);
@@ -961,8 +1017,8 @@ CPUMemoryView::DrawMemoryPanel()
 		for (int32 i = 0; i < 16; i++) {
 			const uint16 byteAddress = static_cast<uint16>(address + i);
 			const uint8 value = nes::bus::debug_read_memory(byteAddress);
-			const bool isPC = (byteAddress == pcAddress);
-			const bool isPCOperand = isInstructionOperand(byteAddress);
+			const bool isOpcode = (byteAddress == instructionAddress);
+			const bool isOperand = isInstructionOperand(byteAddress);
 			const bool isSP = (byteAddress == spAddress);
 			const bool isHovered = fHasHoveredAddress && byteAddress == fHoveredAddress;
 			const bool isLocked = fHasLockedAddress && byteAddress == fLockedAddress;
@@ -973,7 +1029,8 @@ CPUMemoryView::DrawMemoryPanel()
 				hexByteX += groupGap;
 			}
 
-			DrawByteCell(hexByteX, y, byteAddress, value, isPC, isPCOperand, isSP);
+
+			DrawByteCell(hexByteX, y, byteAddress, value, isOpcode, isOperand, isSP);
 
 			if (isInstructionTarget) {
 				SetHighColor(0, 130, 0);
@@ -1234,6 +1291,10 @@ CPUMemoryView::SetRegionBackgroundColor (uint16 address)
 // highlight states.  Filled swatches represent filled byte highlights, while
 // outlined swatches represent outline-only indicators.
 //
+// The Opcode and Operand swatches identify bytes belonging to the current
+// or upcoming CPU instruction, rather than bytes beginning at the raw
+// program counter.
+//
 // Parameters:
 //   bounds - Area reserved for the CPU memory color legend.
 //
@@ -1310,7 +1371,7 @@ CPUMemoryView::DrawColorLegend (BRect bounds)
 
 	x = bounds.left + labelWidth + 12.0f;
 
-	drawFilledItem(rgb_color { 255, 190, 95, 255 }, "PC");
+	drawFilledItem(rgb_color { 255, 190, 95, 255 }, "Opcode");
 	drawFilledItem(rgb_color { 255, 220, 150, 255 }, "Operand");
 	drawFilledItem(rgb_color { 195, 220, 255, 255 }, "SP");
 
@@ -1425,9 +1486,13 @@ CPUMemoryView::Read6502IndirectVector (uint16 address) const
 // Clears ROM-specific CPU memory inspection state.
 //
 // Hovered and locked addresses are discarded so a selection made while viewing
-// one ROM does not remain active after that ROM is unloaded.  The current base
-// address is intentionally preserved so the user's memory-view position remains
-// unchanged.
+// one ROM does not remain active after that ROM is unloaded.
+//
+// Automatic instruction following is disabled so the follow-mode setting from
+// one ROM does not carry over into a subsequently loaded ROM.
+//
+// The current base address is intentionally preserved so the user's memory-view
+// position remains unchanged.
 //
 // Parameters:
 //   None.
@@ -1438,6 +1503,8 @@ CPUMemoryView::Read6502IndirectVector (uint16 address) const
 void
 CPUMemoryView::Clear()
 {
+	fFollowInstruction = false;
+
 	fHasHoveredAddress = false;
 	fHoveredAddress = 0x0000;
 
@@ -1530,7 +1597,7 @@ CPUMemoryView::CurrentInstructionTarget (uint16 &address) const
 	}
 
 	nes::cpu::cpu_state_t state = nes::cpu::debug_state();
-	cpu_disasm_line_t line = DisassembleCPU(state.pc);
+	cpu_disasm_line_t line = DisassembleCPU(state.instruction_address);
 
 	uint16 baseAddress = 0x0000;
 	int32 digits = 0;
@@ -1624,21 +1691,197 @@ CPUMemoryView::CurrentInstructionTarget (uint16 &address) const
 
 
 // -----------------------------------------------------------------------------
+// CPUMemoryView::SetFollowInstruction
+//
+// Enables or disables automatic instruction following.
+//
+// Enabling follow mode immediately attempts to reveal the current CPU
+// instruction if emulator execution is paused.  During normal execution,
+// the setting is retained without repositioning the memory viewport.
+//
+// Disabling follow mode preserves the current memory-view position.
+//
+// Parameters:
+//   enabled - true to enable instruction following, false to disable it.
+//
+// Returns:
+//   Nothing.
+// -----------------------------------------------------------------------------
+void
+CPUMemoryView::SetFollowInstruction (bool enabled)
+{
+	if (fFollowInstruction == enabled) {
+		return;
+	}
+
+	fFollowInstruction = enabled;
+
+	if (fFollowInstruction) {
+		FollowCurrentInstruction();
+	}
+
+	Invalidate();
+}
+
+
+// -----------------------------------------------------------------------------
+// CPUMemoryView::IsInstructionVisible
+//
+// Determines whether the current CPU instruction is contained within the
+// visible memory grid.
+//
+// The opcode and all operand bytes must normally be visible.  Instructions
+// crossing a 16-byte memory-row boundary therefore require both rows to be
+// visible.
+//
+// If the instruction wraps beyond $FFFF, or the viewport is too small to
+// display all instruction bytes, only opcode visibility is required.  This
+// prevents repeated automatic navigation when displaying the complete
+// instruction is impossible.
+//
+// Address calculations use a wider integer type so the visible memory range
+// cannot inadvertently wrap at the end of the CPU address space.
+//
+// Parameters:
+//   address - Starting address of the instruction.
+//   length  - Instruction length in bytes.
+//
+// Returns:
+//   true if the instruction satisfies the visibility requirements.
+// -----------------------------------------------------------------------------
+bool
+CPUMemoryView::IsInstructionVisible (uint16 address, uint16 length) const
+{
+	const int32 visibleRows = VisibleMemoryRows();
+
+	if (visibleRows <= 0) {
+		return false;
+	}
+
+	if (length == 0) {
+		length = 1;
+	} else if (length > 3) {
+		length = 3;
+	}
+
+	const uint32 firstVisibleRow = static_cast<uint32>(fBaseAddress >> 4);
+	const uint32 lastVisibleRow = std::min(
+			firstVisibleRow + static_cast<uint32>(visibleRows) - 1,
+			static_cast<uint32>(4095));
+
+	const uint32 opcodeRow = static_cast<uint32>(address >> 4);
+
+	if ((opcodeRow < firstVisibleRow) || (opcodeRow > lastVisibleRow)) {
+		return false;
+	}
+
+	const uint32 lastAddress = static_cast<uint32>(address) + length - 1;
+
+	/*
+	 * A wrapped instruction cannot be displayed completely within
+	 * the non-wrapping memory grid.
+	 */
+	if (lastAddress > 0xffff) {
+		return true;
+	}
+
+	const uint32 lastInstructionRow = lastAddress >> 4;
+	const uint32 requiredRows = lastInstructionRow - opcodeRow + 1;
+
+	/*
+	 * If the viewport cannot contain the entire instruction,
+	 * prioritize visibility of the opcode.
+	 */
+	if (requiredRows > static_cast<uint32>(visibleRows)) {
+		return true;
+	}
+
+	return lastInstructionRow <= lastVisibleRow;
+}
+
+
+// -----------------------------------------------------------------------------
+// CPUMemoryView::FollowCurrentInstruction
+//
+// Keeps the current CPU instruction visible when automatic instruction
+// following is enabled.
+//
+// Automatic navigation is performed only while an active emulator session
+// is paused.  Both normal emulator pause and debugger-controlled suspension
+// are supported.
+//
+// During normal execution, automatic navigation is temporarily suspended
+// without changing the follow-mode setting.
+//
+// The effective instruction starting address is used instead of the raw
+// program counter so instructions remain correctly positioned when execution
+// stops in the middle of an instruction.
+//
+// The memory viewport is repositioned only when the instruction does not
+// satisfy the current visibility requirements.  Automatic navigation
+// preserves the follow-mode setting.
+//
+// Parameters:
+//   None.
+//
+// Returns:
+//   Nothing.
+// -----------------------------------------------------------------------------
+void
+CPUMemoryView::FollowCurrentInstruction()
+{
+	if (!fFollowInstruction) {
+		return;
+	}
+
+	if (!HasROMLoaded() || !fParent) {
+		return;
+	}
+
+	if (!fParent->IsEmulatorRunning() || !fParent->IsEmulatorPaused()) {
+		return;
+	}
+
+	const nes::cpu::cpu_state_t state = nes::cpu::debug_state();
+	const uint16 instructionAddress = state.instruction_address;
+
+	cpu_disasm_line_t instructionLine = DisassembleCPU(instructionAddress);
+
+	if (IsInstructionVisible(instructionAddress, instructionLine.length)) {
+		return;
+	}
+
+	JumpToAddress(instructionAddress, false);
+}
+
+
+// -----------------------------------------------------------------------------
 // CPUMemoryView::JumpToAddress
 //
 // Moves the memory viewer to a specific CPU address, aligned to a 16-byte row.
 // The target row is clamped so the visible memory grid cannot extend beyond
 // $FFFF and wrap back to zero page.
 //
+// Manual navigation disables automatic instruction following so the user can
+// inspect an arbitrary memory region without the viewer moving away from it.
+//
+// Automatic navigation preserves the current follow-mode setting.
+//
 // Parameters:
-//   address - CPU address to place near the top of the memory grid.
+//   address          - CPU address to place near the top of the memory grid.
+//   manualNavigation - true for user-requested navigation, false for automatic
+//                      instruction following.
 //
 // Returns:
 //   Nothing.
 // -----------------------------------------------------------------------------
 void
-CPUMemoryView::JumpToAddress (uint16 address)
+CPUMemoryView::JumpToAddress (uint16 address, bool manualNavigation)
 {
+	if (manualNavigation) {
+		fFollowInstruction = false;
+	}
+
 	const int32 visibleRows = VisibleMemoryRows();
 	int32 maxTopRow = 4096 - visibleRows;
 
@@ -1664,6 +1907,12 @@ CPUMemoryView::JumpToAddress (uint16 address)
 //
 // Scrolls the memory viewer by a signed number of 16-byte rows.
 //
+// Manual scrolling disables automatic instruction following so the user can
+// inspect another memory region without automatic viewport repositioning.
+//
+// The resulting base address is clamped to prevent the visible memory grid
+// from extending beyond $FFFF.
+//
 // Parameters:
 //   lines - Number of rows to scroll.  Negative values scroll upward.
 //
@@ -1673,6 +1922,8 @@ CPUMemoryView::JumpToAddress (uint16 address)
 void
 CPUMemoryView::ScrollLines (int32 lines)
 {
+	fFollowInstruction = false;
+
 	const int32 visibleRows = VisibleMemoryRows();
 	int32 maxTopRow = 4096 - visibleRows;
 
@@ -1700,6 +1951,14 @@ CPUMemoryView::ScrollLines (int32 lines)
 // CPUMemoryView::KeyDown
 //
 // Handles CPU memory viewer navigation hotkeys.
+//
+// The F shortcut toggles automatic instruction following.  Manual address
+// navigation disables following so the user can inspect another memory
+// region without automatic viewport repositioning.
+//
+// The C shortcut continues to navigate to the raw CPU program counter,
+// independently of the effective instruction starting address used by
+// automatic instruction following.
 //
 // Parameters:
 //   bytes    - Key bytes supplied by the app_server.
@@ -1730,6 +1989,11 @@ CPUMemoryView::KeyDown (const char *bytes, int32 numBytes)
 
 		case B_PAGE_DOWN:
 			ScrollLines(16);
+			break;
+
+		case 'f':
+		case 'F':
+			SetFollowInstruction(!fFollowInstruction);
 			break;
 
 		case 'c':
@@ -1772,7 +2036,7 @@ CPUMemoryView::KeyDown (const char *bytes, int32 numBytes)
 		case 'A':
 			JumpToAddress(0x4000);
 			break;
-			
+
 		case 'g':
 		case 'G':
 			JumpToAddress(0x8000);
@@ -1782,7 +2046,7 @@ CPUMemoryView::KeyDown (const char *bytes, int32 numBytes)
 		case 'V':
 			JumpToAddress(0xfff0);
 			break;
-			
+
 		case 'e':
 		case 'E':
 		{
@@ -1884,6 +2148,12 @@ CPUMemoryView::UpdateScrollBar()
 //
 // Handles user movement of the CPU memory scrollbar.
 //
+// Programmatic scrollbar updates are ignored so automatic instruction
+// following does not inadvertently disable itself.
+//
+// User-requested scrollbar movement disables automatic instruction following
+// and updates the memory viewport to the selected row.
+//
 // Parameters:
 //   value - New scrollbar value, in 16-byte rows.
 //
@@ -1896,6 +2166,8 @@ CPUMemoryView::ScrollBarChanged (float value)
 	if (fUpdatingScrollBar) {
 		return;
 	}
+
+	fFollowInstruction = false;
 
 	const int32 visibleRows = VisibleMemoryRows();
 	int32 maxTopRow = 4096 - visibleRows;

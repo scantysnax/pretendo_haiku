@@ -369,9 +369,13 @@ CPUTraceView::FollowNewest()
 // -----------------------------------------------------------------------------
 // CPUTraceView::MessageReceived
 //
-// Handles mouse-wheel scrolling for the CPU trace viewer.  Since the scrollbar
-// is not attached as a normal BView scrolling target, wheel events are converted
-// into trace-row scrolling manually.
+// Handles asynchronous CPU trace snapshot replies and mouse-wheel scrolling.
+//
+// Snapshot replies contain chronological trace entries acquired by the main
+// emulator window under synchronized access to the emulation core.
+//
+// Since the scrollbar is not attached as a normal BView scrolling target,
+// wheel events are converted into trace-row scrolling manually.
 //
 // Parameters:
 //   message - Incoming BeAPI message.
@@ -380,9 +384,13 @@ CPUTraceView::FollowNewest()
 //   Nothing.
 // -----------------------------------------------------------------------------
 void
-CPUTraceView::MessageReceived(BMessage *message)
+CPUTraceView::MessageReceived (BMessage *message)
 {
 	switch (message->what) {
+		case PretendoWindow::messages::DEBUG_CPU_TRACE_SNAPSHOT:
+			HandleTraceSnapshot(message);
+			break;
+
 		case B_MOUSE_WHEEL_CHANGED:
 		{
 			float deltaY = 0.0f;
@@ -479,9 +487,13 @@ CPUTraceView::MouseDown(BPoint where)
 // -----------------------------------------------------------------------------
 // CPUTraceView::Pulse
 //
-// Refreshes the CPU trace viewer.  In live follow mode, the view follows the
-// newest entries.  In frozen mode, the view displays only the captured snapshot
-// and does not allow the live CPU trace buffer to affect the visible range.
+// Periodically requests a coherent CPU execution trace snapshot from the
+// main emulator window.
+//
+// Snapshot acquisition is asynchronous. Display updates occur when a valid
+// snapshot reply is received by HandleTraceSnapshot().
+//
+// No direct access to the CPU circular trace buffer is performed.
 //
 // Parameters:
 //   None.
@@ -492,24 +504,7 @@ CPUTraceView::MouseDown(BPoint where)
 void
 CPUTraceView::Pulse()
 {
-	if (!HasROMLoaded()) {
-		return;
-	}
-
-	if (!fFreezeUpdates && fFollowNewest) {
-		const uint32 count = TraceDisplayCount();
-		const int32 visibleRows = VisibleTraceRows();
-
-		if (count > static_cast<uint32>(visibleRows)) {
-			fBaseTraceIndex = count - static_cast<uint32>(visibleRows);
-		} else {
-			fBaseTraceIndex = 0;
-		}
-
-		UpdateScrollBar();
-	}
-
-	Invalidate();
+	RequestTraceSnapshot();
 }
 
 
@@ -572,7 +567,7 @@ CPUTraceView::DrawHeaderPanel()
 	SetFont(&normal);
 
 	BString s;
-	const uint32 liveCount = nes::cpu::debug_trace_count();
+	const uint32 liveCount = static_cast<uint32>(fLiveEntries.size());
 	const uint32 displayCount = TraceDisplayCount();
 	const uint32 capacity = nes::cpu::debug_trace_capacity();
 
@@ -635,9 +630,12 @@ CPUTraceView::DrawHeaderPanel()
 // cannot change while the emulator continues running.  A selected-row inspector
 // is drawn at the bottom of the panel.
 //
-// Instruction bytes and instruction length come from the historical trace entry
-// itself.  They are never recomputed from current CPU memory, since RAM contents
-// or cartridge mappings may have changed after the traced instruction executed.
+// Instruction length, mnemonic, and operands are decoded directly from the
+// historical opcode bytes stored in each trace entry.
+//
+// All displayed instruction information is derived from the same retrieved
+// entry.  Current CPU memory is never consulted, since RAM contents or
+// cartridge mappings may have changed after the traced instruction executed.
 //
 // Parameters:
 //   None.
@@ -741,13 +739,17 @@ CPUTraceView::DrawTracePanel()
 		}
 
 		/*
-		 * Use the instruction length captured with the trace entry.
+		 * Decode the instruction directly from the captured trace entry.
 		 *
-		 * Do not decode current CPU memory to determine the length, because
-		 * the memory contents or mapper state may have changed since this
-		 * instruction originally executed.
+		 * Resolve the instruction length, mnemonic, and operands from
+		 * the same historical opcode bytes used by the displayed row.
+		 *
+		 * Do not reread current CPU memory or retrieve the trace entry
+		 * a second time, since the live circular buffer may have advanced.
 		 */
-		uint8 instructionLength = entry.length;
+		const cpu_disasm_line_t line = DisassembleCPUBytes(entry.pc, entry.bytes);
+
+		uint8 instructionLength = line.length;
 
 		if (instructionLength == 0 || instructionLength > 3) {
 			instructionLength = 1;
@@ -755,8 +757,10 @@ CPUTraceView::DrawTracePanel()
 
 		BString instr;
 
-		if (!TraceDisplayInstruction(traceIndex, instr)) {
-			instr.SetTo("?");
+		if (line.operand.Length() > 0) {
+			instr.SetToFormat("%s %s", line.mnemonic.String(), line.operand.String());
+		} else {
+			instr.SetTo(line.mnemonic);
 		}
 
 		const bool newest = traceIndex + 1 == count;
@@ -1030,9 +1034,12 @@ CPUTraceView::ScrollLines (int32 lines)
 // -----------------------------------------------------------------------------
 // CPUTraceView::TraceDisplayCount
 //
-// Returns the number of trace entries currently displayed.  Frozen mode uses a
-// local snapshot so the circular CPU trace buffer can continue recording without
-// changing the frozen view.
+// Returns the number of trace entries currently available for display.
+//
+// Frozen mode uses the retained frozen snapshot. Live mode uses the most
+// recent coherent snapshot received from the main emulator window.
+//
+// The live CPU circular buffer is never accessed directly.
 //
 // Parameters:
 //   None.
@@ -1047,15 +1054,19 @@ CPUTraceView::TraceDisplayCount() const
 		return static_cast<uint32>(fFrozenEntries.size());
 	}
 
-	return nes::cpu::debug_trace_count();
+	return static_cast<uint32>(fLiveEntries.size());
 }
 
 
 // -----------------------------------------------------------------------------
 // CPUTraceView::TraceDisplayEntry
 //
-// Reads one trace entry from either the frozen snapshot or the live CPU trace
-// buffer.
+// Reads one chronological trace entry from locally retained snapshot data.
+//
+// Frozen mode uses fFrozenEntries. Live mode uses fLiveEntries, which is
+// populated by coherent snapshots acquired by the main emulator window.
+//
+// Neither mode directly accesses the CPU circular trace buffer.
 //
 // Parameters:
 //   index - Chronological trace index.
@@ -1076,9 +1087,13 @@ CPUTraceView::TraceDisplayEntry (uint32 index, nes::cpu::trace_entry_t &entry) c
 		return true;
 	}
 
-	return nes::cpu::debug_trace_entry(index, entry);
-}
+	if (index >= fLiveEntries.size()) {
+		return false;
+	}
 
+	entry = fLiveEntries[index];
+	return true;
+}
 
 // -----------------------------------------------------------------------------
 // CPUTraceView::SelectedTraceEntry
@@ -1144,15 +1159,14 @@ CPUTraceView::SelectedTraceAddress (uint16 &address) const
 //
 // Clears all ROM-specific CPU trace viewer state.
 //
-// The local frozen trace snapshot, current selection, and scroll position are
-// discarded so trace information from an unloaded ROM cannot remain visible
-// after another ROM is loaded.
+// The locally retained live trace, frozen snapshot, current selection,
+// and scroll position are discarded. Outstanding asynchronous snapshot
+// requests are invalidated so obsolete replies cannot restore old trace data.
 //
-// The viewer returns to live follow-newest mode, ready to display trace entries
-// generated by the next loaded ROM.
+// The viewer returns to Live follow-newest mode.
 //
-// This function clears only view-owned state.  The CPU trace backend is cleared
-// separately by PretendoWindow during ROM unload/load processing.
+// This function clears only view-owned state. CPU trace backend clearing
+// is handled separately.
 //
 // Parameters:
 //   None.
@@ -1163,6 +1177,8 @@ CPUTraceView::SelectedTraceAddress (uint16 &address) const
 void
 CPUTraceView::Clear()
 {
+	ResetTraceSnapshotState();
+
 	fFrozenEntries.clear();
 
 	fFreezeUpdates = false;
@@ -1183,13 +1199,12 @@ CPUTraceView::Clear()
 //
 // Returns stable instruction text for a displayed trace row.
 //
-// Frozen mode returns the instruction text captured in the local frozen
-// snapshot.  Live mode decodes the instruction from the historical opcode and
-// operand bytes stored in the CPU trace entry itself.
+// Frozen mode returns the instruction text retained in the frozen snapshot.
+// Live mode decodes the historical opcode and operand bytes stored in the
+// most recently received coherent live snapshot.
 //
-// Current CPU memory is never consulted when decoding a historical trace entry.
-// This prevents RAM writes or cartridge mapper changes that occur after an
-// instruction executes from changing the meaning of an existing trace row.
+// Neither current CPU memory nor the live CPU circular trace buffer is
+// accessed when decoding a displayed instruction.
 //
 // Parameters:
 //   index       - Chronological trace index.
@@ -1212,17 +1227,13 @@ CPUTraceView::TraceDisplayInstruction (uint32 index, BString &instruction) const
 		return true;
 	}
 
-	nes::cpu::trace_entry_t entry;
-
-	if (!nes::cpu::debug_trace_entry(index, entry)) {
+	if (index >= fLiveEntries.size()) {
 		return false;
 	}
 
-	/*
-	 * Decode the bytes that were actually captured when this instruction
-	 * executed.  Do not reread current CPU memory at entry.pc.
-	 */
-	cpu_disasm_line_t line = DisassembleCPUBytes(entry.pc, entry.bytes);
+	const nes::cpu::trace_entry_t &entry = fLiveEntries[index];
+
+	const cpu_disasm_line_t line = DisassembleCPUBytes(entry.pc, entry.bytes);
 
 	if (line.operand.Length() > 0) {
 		instruction.SetToFormat("%s %s", line.mnemonic.String(), line.operand.String());
@@ -1316,12 +1327,15 @@ CPUTraceView::TraceIndexForPoint(BPoint where, uint32 &index) const
 // -----------------------------------------------------------------------------
 // CPUTraceView::CaptureSnapshot
 //
-// Copies the current CPU trace buffer into a local frozen snapshot.
+// Captures a frozen copy of the most recently received coherent live CPU
+// execution trace snapshot.
 //
-// Instruction length and decoded instruction text are resolved from the opcode
-// and operand bytes stored in each historical trace entry.  Current CPU memory
-// is not consulted, so RAM changes or cartridge mapper changes that occurred
-// after the traced instruction executed cannot alter the frozen representation.
+// The live snapshot is owned exclusively by this view and cannot change
+// during this operation. No direct access to the CPU circular trace buffer
+// or acquisition of the emulator semaphore is necessary.
+//
+// Instruction length and decoded instruction text are resolved from the
+// historical opcode and operand bytes retained in each trace entry.
 //
 // Parameters:
 //   None.
@@ -1333,40 +1347,255 @@ void
 CPUTraceView::CaptureSnapshot()
 {
 	fFrozenEntries.clear();
+	fFrozenEntries.reserve(fLiveEntries.size());
 
-	const uint32 count = nes::cpu::debug_trace_count();
-	fFrozenEntries.reserve(count);
-
-	for (uint32 i = 0; i < count; i++) {
-		nes::cpu::trace_entry_t entry;
-
-		if (!nes::cpu::debug_trace_entry(i, entry)) {
-			continue;
-		}
-
-		/*
-		 * Decode the instruction from the bytes captured in the historical
-		 * trace entry rather than reading current memory at entry.pc.
-		 */
-		cpu_disasm_line_t line = DisassembleCPUBytes(entry.pc, entry.bytes);
-
-		if (line.length == 0 || line.length > 3) {
-			entry.length = 1;
-		} else {
-			entry.length = line.length;
-		}
+	for (const nes::cpu::trace_entry_t &entry : fLiveEntries) {
+		const cpu_disasm_line_t line = DisassembleCPUBytes(entry.pc, entry.bytes);
 
 		cpu_trace_frozen_entry_t frozenEntry;
+
 		frozenEntry.trace = entry;
 
+		if (line.length == 0 || line.length > 3) {
+			frozenEntry.trace.length = 1;
+		} else {
+			frozenEntry.trace.length = line.length;
+		}
+
 		if (line.operand.Length() > 0) {
-			frozenEntry.instruction.SetToFormat("%s %s", line.mnemonic.String(), line.operand.String());
+			frozenEntry.instruction.SetToFormat("%s %s",
+				line.mnemonic.String(), line.operand.String());
 		} else {
 			frozenEntry.instruction.SetTo(line.mnemonic);
 		}
 
 		fFrozenEntries.push_back(frozenEntry);
 	}
+}
+
+
+// -----------------------------------------------------------------------------
+// CPUTraceView::RequestTraceSnapshot
+//
+// Requests a coherent chronological CPU execution trace snapshot from the
+// main emulator window.
+//
+// Snapshot requests are asynchronous. The CPU Trace view must not wait for
+// the main window while holding its own looper lock.
+//
+// Only one request is normally outstanding at a time. If a reply is not
+// received within the timeout interval, the outstanding request is abandoned
+// and a new request identifier is assigned.
+//
+// Replies belonging to abandoned requests are rejected by
+// HandleTraceSnapshot().
+//
+// Parameters:
+//   None.
+//
+// Returns:
+//   Nothing.
+// -----------------------------------------------------------------------------
+void
+CPUTraceView::RequestTraceSnapshot()
+{
+	static const bigtime_t kRequestTimeout = 3000000;
+
+	if (!fParent || !Window()) {
+		return;
+	}
+
+	const bigtime_t now = system_time();
+
+	/*
+	 * Avoid accumulating snapshot requests while an earlier request
+	 * is still being processed by the main emulator window.
+	 */
+	if (fTraceRequestPending) {
+		if (now - fTraceRequestTime < kRequestTimeout) {
+			return;
+		}
+
+		fTraceRequestPending = false;
+	}
+
+	BMessenger target(fParent);
+	BMessenger replyTo(this);
+
+	if (!target.IsValid() || !replyTo.IsValid()) {
+		return;
+	}
+
+	/*
+	 * Assign a new identifier so delayed replies from abandoned
+	 * requests cannot replace a newer snapshot.
+	 */
+	++fTraceRequestID;
+
+	BMessage request(PretendoWindow::messages::DEBUG_REQUEST_CPU_TRACE);
+
+	if (request.AddMessenger("reply_to", replyTo) != B_OK) {
+		return;
+	}
+
+	if (request.AddInt64("request_id", fTraceRequestID) != B_OK) {
+		return;
+	}
+
+	/*
+	 * Submit the request without waiting for the main emulator window
+	 * to process it.
+	 */
+	if (target.SendMessage(&request,
+						  static_cast<BHandler *>(nullptr), 0) != B_OK) {
+		return;
+	}
+
+	fTraceRequestPending = true;
+	fTraceRequestTime = now;
+}
+
+
+// -----------------------------------------------------------------------------
+// CPUTraceView::HandleTraceSnapshot
+//
+// Receives a coherent CPU execution trace snapshot acquired by the main
+// emulator window.
+//
+// The request identifier, acquisition result, entry count, and binary payload
+// are validated before replacing the locally retained live trace.
+//
+// Failed, malformed, or obsolete replies must not replace a previously
+// acquired valid snapshot.
+//
+// The received trace entries are copied into storage owned exclusively by
+// this view. No references to the incoming BMessage payload are retained.
+//
+// Live follow mode is repositioned to the newest retained entries after
+// successful snapshot acquisition. Frozen mode preserves its independently
+// retained snapshot and scroll position.
+//
+// Parameters:
+//   message - Incoming CPU trace snapshot reply.
+//
+// Returns:
+//   Nothing.
+// -----------------------------------------------------------------------------
+void
+CPUTraceView::HandleTraceSnapshot (BMessage *message)
+{
+	static_assert(
+		std::is_trivially_copyable<nes::cpu::trace_entry_t>::value,
+		"CPU trace entries must support binary copying");
+
+	if (!message) {
+		return;
+	}
+
+	int64 requestID = 0;
+
+	if (message->FindInt64("request_id", &requestID) != B_OK) {
+		return;
+	}
+
+	/*
+	 * Reject replies belonging to obsolete or abandoned requests.
+	 */
+	if (!fTraceRequestPending || requestID != fTraceRequestID) {
+		return;
+	}
+
+	fTraceRequestPending = false;
+	fTraceRequestTime = 0;
+
+	bool success = false;
+
+	if (message->FindBool("success", &success) != B_OK || !success) {
+		return;
+	}
+
+	int32 count = 0;
+
+	if (message->FindInt32("count", &count) != B_OK) {
+		return;
+	}
+
+	if (count < 0 || count > static_cast<int32>(nes::cpu::CPU_TRACE_CAPACITY)) {
+		return;
+	}
+
+	/*
+	 * An empty trace is a valid snapshot and must replace any
+	 * previously retained live trace.
+	 */
+	if (count == 0) {
+		fLiveEntries.clear();
+	} else {
+		const void *data = nullptr;
+		ssize_t dataSize = 0;
+
+		if (message->FindData("entries", B_RAW_TYPE, &data, &dataSize) != B_OK) {
+			return;
+		}
+
+		const ssize_t expectedSize = static_cast<ssize_t>(
+			count * sizeof(nes::cpu::trace_entry_t));
+
+		if (!data || dataSize != expectedSize) {
+			return;
+		}
+
+		/*
+		 * Copy the validated payload into properly aligned storage
+		 * owned exclusively by this view.
+		 */
+		fLiveEntries.resize(static_cast<size_t>(count));
+
+		std::memcpy(fLiveEntries.data(), data,
+					static_cast<size_t>(expectedSize));
+	}
+
+	fHaveLiveSnapshot = true;
+
+	/*
+	 * Follow the newest entries only in Live follow mode.
+	 *
+	 * Frozen snapshots remain independent of newly received live
+	 * trace data.
+	 */
+	if (!fFreezeUpdates && fFollowNewest) {
+		JumpToNewest();
+	} else {
+		Invalidate();
+	}
+}
+
+
+// -----------------------------------------------------------------------------
+// CPUTraceView::ResetTraceSnapshotState
+//
+// Discards locally retained live CPU trace data and invalidates any
+// outstanding asynchronous snapshot request.
+//
+// The request identifier is advanced so a delayed reply cannot restore
+// trace data belonging to an earlier execution or viewer state.
+//
+// Parameters:
+//   None.
+//
+// Returns:
+//   Nothing.
+// -----------------------------------------------------------------------------
+void
+CPUTraceView::ResetTraceSnapshotState()
+{
+	++fTraceRequestID;
+
+	fTraceRequestPending = false;
+	fTraceRequestTime = 0;
+	fHaveLiveSnapshot = false;
+
+	fLiveEntries.clear();
 }
 
 

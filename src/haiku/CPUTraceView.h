@@ -1,10 +1,14 @@
 #ifndef _CPU_TRACE_VIEW_H_
 #define _CPU_TRACE_VIEW_H_
 
-#include "PretendoWindow.h"
+#include <Messenger.h>
+#include <cstring>
+#include <type_traits>
 
 #include <cmath>
 #include <vector>
+
+#include "PretendoWindow.h"
 
 
 class BScrollBar;
@@ -83,6 +87,11 @@ class CPUTraceView : public BView
 	void CaptureSnapshot();
 
 	private:
+	void RequestTraceSnapshot();
+	void HandleTraceSnapshot (BMessage *message);
+	void ResetTraceSnapshotState();
+
+	private:
 	void LayoutScrollBar();
 	void UpdateScrollBar();
 	void ScrollBarChanged (float value);
@@ -103,6 +112,14 @@ class CPUTraceView : public BView
 	bool fHasSelectedTraceIndex = false;
 	uint32 fSelectedTraceIndex = 0;
 	
+	private:
+	std::vector<nes::cpu::trace_entry_t> fLiveEntries;
+
+	int64 fTraceRequestID = 0;
+	bool fTraceRequestPending = false;
+	bigtime_t fTraceRequestTime = 0;
+	bool fHaveLiveSnapshot = false;
+
 	private:
 	PretendoWindow *fParent = nullptr;
 	

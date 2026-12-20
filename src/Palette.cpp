@@ -176,18 +176,41 @@ make_rgb_color (uint16_t pixel, float saturation, float hue, float contrast, flo
 //   gamma      - Output gamma correction value.
 //
 // Returns:
-//   Pointer to the generated 64-entry RGB color palette.
+//   Pointer to the generated 512-entry RGB color/emphasis palette.
 // -----------------------------------------------------------------------------
-const rgb_color_t *Palette::Generate (float saturation, float hue, float contrast, float brightness, float gamma)
+const rgb_color_t *
+Palette::Generate(float saturation, float hue, float contrast,
+    float brightness, float gamma)
 {
+    std::cout
+        << "Creating Palette: ("
+        << saturation << ","
+        << hue << ","
+        << contrast << ","
+        << brightness << ","
+        << gamma << ")"
+        << std::endl;
 
-	std::cout << "Creating Palette: (" << saturation << "," << hue << "," << contrast << "," << brightness << "," << gamma << ")" << std::endl;
-	
-	static rgb_color_t color_list[64];
+    // Generate all 512 NES color/emphasis combinations.
+    //
+    // Bits 0-5: NES palette color.
+    // Bits 6-8: PPUMASK color-emphasis state.
+    //
+    // The first 64 entries remain the ordinary NES palette,
+    // preserving compatibility with existing palette controls.
 
-	for (int i = 0; i < 64; ++i) {
-		color_list[i] = make_rgb_color(i, saturation, hue, contrast, brightness, gamma);
-	}
+    static rgb_color_t color_list[512];
 
-	return color_list;
+    for (int i = 0; i < 512; ++i) {
+        color_list[i] = make_rgb_color(
+            static_cast<uint16_t>(i),
+            saturation,
+            hue,
+            contrast,
+            brightness,
+            gamma
+        );
+    }
+
+    return color_list;
 }

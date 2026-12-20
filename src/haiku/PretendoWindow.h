@@ -8,11 +8,32 @@
 #include <Menu.h>
 #include <MenuBar.h>
 #include <MenuItem.h>
+#include <Messenger.h>
 #include <RecentItems.h>
 #include <Screen.h>
 #include <Window.h>
 
 #include <atomic>
+#include <iostream>
+
+
+// Forward declarations required for circular header dependencies.
+// Tool-window headers may include PretendoWindow.h before their
+// own class definitions have been encountered.
+class APUExplorerWindow;
+class APUWriteLogWindow;
+class CPUTraceWindow;
+class CPUDisasmWindow;
+class CPUStatusWindow;
+class InputWindow;
+class NameTableWindow;
+class PaletteDebugWindow;
+class PPUStatusWindow;
+class PPUMemoryWindow;
+class PPUWriteLogWindow;
+class PretendoView;
+class StackWindow;
+class ZeroPageWindow;
 
 
 #include "APUExplorerWindow.h"
@@ -24,6 +45,7 @@
 #include "AudioStream.h"
 #include "BreakPointWindow.h"
 #include "Controller.h"
+#include "CPUMemoryView.h"
 #include "CPUDisasmWindow.h"
 #include "CPUMemoryWindow.h"
 #include "CPUStatusWindow.h"
@@ -41,7 +63,7 @@
 #include "PatternTableView.h"
 #include "PPUMemoryWindow.h"
 #include "PPUStatusWindow.h"
-#include "PPUWriteLogWindow.h" 
+#include "PPUWriteLogWindow.h"
 #include "PretendoView.h"
 #include "ROMFilePanel.h"
 #include "ROMInfoWindow.h"
@@ -53,26 +75,10 @@
 #include "asm/copies.h"
 
 
-class APUExplorerWindow;
-class APUWriteLogWindow;
-class CPUTraceWindow;
-class CPUDisasmWindow;
-class CPUStatusWindow;
-class InputWindow;
-class NameTableWindow;
-class PaletteDebugWindow;
-class PPUStatusWindow;
-class PPUMemoryWindow;
-class PPUWriteLogWindow;
-class PretendoView;
-class StackWindow;
-class ZeroPageWindow;
-
-
 struct latched_scroll_t {
-    std::atomic<uint32> scroll_x {0};
-    std::atomic<uint32> scroll_y {0};
-    std::atomic<uint32> frame_id {0};
+	std::atomic<uint32> scroll_x {0};
+	std::atomic<uint32> scroll_y {0};
+	std::atomic<uint32> frame_id {0};
 };
 
 
@@ -94,10 +100,14 @@ class PretendoWindow : public BWindow, public nes::FrameOutput
 		CPU_PAUSE =	'PAUS',
 		RST_SOFT = 	'SOFT',
 		RST_HARD = 	'HARD',
+		// debugger execution
+		DEBUG_STEP_INSTRUCTION =	'DSIN',
+		DEBUG_STEP_FRAME =			'DSFR',
+		DEBUG_RESUME =				'DRUN',
 		// video
 		CHANGE_RENDER = 	'CHRN',
 		DRAW_BITMAP = 		'DRAW',
-		ENTER_FULLSCREEN = 	'ENFS', 
+		ENTER_FULLSCREEN = 	'ENFS',
 		LEAVE_FULLSCREEN = 	'LVFS',
 		FULLSCREEN_READY = 	'FSRD',
 		FULLSCREEN_FAILED = 'FSFL',
@@ -114,33 +124,37 @@ class PretendoWindow : public BWindow, public nes::FrameOutput
 		ENABLE_DMC = 	'DPCM',
 		ENABLE_EXP =	'EXPA',
 		// tools
-		ADJ_PALETTE =			'ADJP',
-		VIEW_PTNTBL1 = 			'PTB1',
-		VIEW_PTNTBL2 = 			'PTB2',
-		VIEW_NTBL1 = 			'NTB1',
-		VIEW_NTBL2 = 			'NTB2',
-		VIEW_NTBL3 = 			'NTB3',
-		VIEW_NTBL4 = 			'NTB4',
-		VIEW_PALDBG =			'PDBG',
-		VIEW_OAMDBG = 			'OAMD',
-		VIEW_PPUSTAT =			'STAT',
-		VIEW_PPULOG =			'WLOG',
-		VIEW_PPUMEM = 			'PPUM',
-		VIEW_CPUSTAT = 			'CPUS',
-		VIEW_CPUDISASM = 		'CPUD',
-		VIEW_CPUMEM = 			'CPUM',
-		VIEW_CPUTRACE = 		'CPUT',
-		VIEW_ZERO_PAGE = 		'ZPAG',
-		VIEW_STACK = 			'VSTK',
-		VIEW_BREAKPOINTS =		'BRPT',
-		VIEW_APUSTATUS = 		'APUS',
-		VIEW_APULOG = 			'APUW',
-		VIEW_APUEXPLORER = 		'APUE',
-		VIEW_APUSCOPE = 		'SCOP',
-		VIEW_APU_FRAMESEQ =		'VAFS',
-		VIEW_MAPPER_EXPLORER = 	'MAPX'
-	} messages;	
-	
+		ADJ_PALETTE =				'ADJP',
+		VIEW_PTNTBL1 = 				'PTB1',
+		VIEW_PTNTBL2 = 				'PTB2',
+		VIEW_NTBL1 = 				'NTB1',
+		VIEW_NTBL2 = 				'NTB2',
+		VIEW_NTBL3 = 				'NTB3',
+		VIEW_NTBL4 = 				'NTB4',
+		VIEW_PALDBG =				'PDBG',
+		VIEW_OAMDBG = 				'OAMD',
+		VIEW_PPUSTAT =				'STAT',
+		VIEW_PPULOG =				'WLOG',
+		VIEW_PPUMEM = 				'PPUM',
+		VIEW_CPUSTAT = 				'CPUS',
+		VIEW_CPUDISASM = 			'CPUD',
+		VIEW_CPUMEM = 				'CPUM',
+		VIEW_CPUTRACE = 			'CPUT',
+		VIEW_ZERO_PAGE = 			'ZPAG',
+		VIEW_STACK = 				'VSTK',
+		VIEW_BREAKPOINTS =			'BRPT',
+		VIEW_APUSTATUS = 			'APUS',
+		VIEW_APULOG = 				'APUW',
+		VIEW_APUEXPLORER =			'APUE',
+		VIEW_APUSCOPE = 			'SCOP',
+		VIEW_APU_FRAMESEQ =			'VAFS',
+		VIEW_MAPPER_EXPLORER = 		'MAPX',
+		// misc.
+		DEBUG_UPDATE_ACTIVATION =	'DBUA',
+		DEBUG_REQUEST_CPU_TRACE	= 	'DRCT',
+		DEBUG_CPU_TRACE_SNAPSHOT =	'DCTS',
+	} messages;
+
 	private:
 	typedef enum : uint8 {
 		UP = 		0x57,
@@ -152,14 +166,14 @@ class PretendoWindow : public BWindow, public nes::FrameOutput
 		B = 		0x4c,
 		A = 		0x4d
 	} default_keys;
-	
+
 	private:
 	typedef enum : int32 {
 		WIDTH = 		256,
 		HEIGHT = 		240,
 		MENU_HEIGHT = 	21
 	} screen_size;
-	
+
 	private:
 	typedef enum : int32 {
 		NONE = 		 0,
@@ -167,8 +181,8 @@ class PretendoWindow : public BWindow, public nes::FrameOutput
 		OVERLAY = 	 2,
 		FULLSCREEN = 3
 	} video_framework;
-	
-	
+
+
 	private:
 	typedef struct {
 		uint8 *bits;
@@ -176,13 +190,13 @@ class PretendoWindow : public BWindow, public nes::FrameOutput
 		int32 pixel_width;	// in bytes
 		int32 row_bytes;
 	} video_buffer_t;
-	
-	
+
+
 	public:
 			PretendoWindow();
 	virtual ~PretendoWindow();
-	
-	
+
+
 	// inherited from BWindow
 	public:
 	virtual void MessageReceived (BMessage *message);
@@ -197,7 +211,7 @@ class PretendoWindow : public BWindow, public nes::FrameOutput
 	// menu
 	private:
 	void AddMenu();
-	
+
 	// handlers for ui
 	private:
 	void LoadROMPath (const char *path);
@@ -215,7 +229,7 @@ class PretendoWindow : public BWindow, public nes::FrameOutput
 	void OnAdjustPalette();
 	void OnViewPatternTable1();
 	void OnViewPatternTable2();
-	void OnViewNameTable1(); 
+	void OnViewNameTable1();
 	void OnViewNameTable2();
 	void OnViewNameTable3();
 	void OnViewNameTable4();
@@ -224,11 +238,11 @@ class PretendoWindow : public BWindow, public nes::FrameOutput
 	void OnAudioTriangle();
 	void OnAudioNoise();
 	void OnAudioDMC();
-	
+
 	void OnExpansionAudio (BMessage *message);
 	void UpdateExpansionAudioMenu();
-	
-	
+	void UpdateFullscreenMenuAvailability();
+
 	void OnReceiveRomDirectory (BMessage *message);
 	void OnViewPaletteDebugger();
 	void OnViewOAMDebugger();
@@ -247,7 +261,7 @@ class PretendoWindow : public BWindow, public nes::FrameOutput
 	void OnViewAPUExplorerWindow();
 	void OnViewAPUScopeWindow();
 	void OnViewAPUFrameSequencerWindow();
-	void OnViewMapperExplorerWindow();	
+	void OnViewMapperExplorerWindow();
 
 	// video stuff
 	private:
@@ -269,23 +283,23 @@ class PretendoWindow : public BWindow, public nes::FrameOutput
 	void ForceFullRedraw();
 	void ForceFullBitmapRedraw();
 	bool ConfigureWindowedBitmap(bool doubled);
-	
+
 	// video interface
 	public:
 	void submit_scanline (int scanline, const uint32_t *source);
 	void set_palette (const color_emphasis_t *intensity, const rgb_color_t *pal);
 	void start_frame();
 	void end_frame();
-	
+
 	public:
 	virtual void SubmitScanline(int32_t y, const uint32_t *pixels);
-	
+
 	// settings
 	private:
 	void LoadSettings();
 	void SaveSettings();
 	BMessage *fSettingsMessage = nullptr;
-	
+
 	// menu
 	private:
 	PretendoView *fView = nullptr;
@@ -304,14 +318,14 @@ class PretendoWindow : public BWindow, public nes::FrameOutput
 	BMenu *fNameTableMenu = nullptr;
 	MenuBarIcon *fMenuBarIcon = nullptr;
 	int32 fMenuHeight;
-	
-	
+
+
 	// panels
 	private:
 	ROMFilePanel *fOpenPanel = nullptr;
 	BFilePanel *fROMDirectoryPanel = nullptr;
-	
-	// palettes	
+
+	// palettes
 	private:
 	uint8 *fLineOffsets[screen_size::HEIGHT];
 	int32 fPixelWidth;
@@ -321,13 +335,13 @@ class PretendoWindow : public BWindow, public nes::FrameOutput
 	uint32 fPaletteY[65536];
 	uint32 fPaletteYCbCr[65536];
 	uint8 *fMappedPalette[8];
-	
+
 	public:
 	uint8 *Palette() {
 		return fMappedPalette[0];
 	}
-	
-	// video	
+
+	// video
 	private:
 	video_framework fFramework = video_framework::NONE;
 	video_framework fPrevFramework = video_framework::NONE;
@@ -347,28 +361,28 @@ class PretendoWindow : public BWindow, public nes::FrameOutput
 	bool fDoubled = false;
 	int32 fClear = 0;
 	bool fForceFullBitmapRedraw = false;
-	
+
 	public:
-	bool IsFullScreen() const { 
+	bool IsFullScreen() const {
 		return fFullScreen;
 	};
-    
-    void FinishExitFullScreen();
+
+	void FinishExitFullScreen();
 
 	// sound
 	private:
 	AudioStream *fAudioStream = nullptr;
 	void MuteAudioForDebugging();
 	void ResumeAudioAfterDebugging();
-	
+
 	private:
-	static constexpr size_t kHostAudioBlockSize = 
+	static constexpr size_t kHostAudioBlockSize =
 							nes::apu::kOutputFrequency / nes::apu::kFrameRate;
 
 	uint8 fHostAudioBuffer[kHostAudioBlockSize] = {};
 	size_t fHostAudioBufferCount = 0;
 	void ClearAudioStaging();
-	
+
 	// children
 	private:
 	ROMInfoWindow *fROMInfoWindow = nullptr;
@@ -401,18 +415,18 @@ class PretendoWindow : public BWindow, public nes::FrameOutput
 
 	private:
 	BString fROMDirectory = nullptr;
-		
+
 	// thread stuff
 	private:
 	thread_id fThread = B_BAD_THREAD_ID;
 	static status_t emulator_thread (void *data);
 	bool fRunning = false;
 	bool fPaused = false;
-	
+
 	// mutex
 	private:
 	Mutex const *fMutex = nullptr;
-	
+
 	public:
 	bool LockMutex() const {
 		if (!fMutex) {
@@ -423,7 +437,7 @@ class PretendoWindow : public BWindow, public nes::FrameOutput
 	}
 
 
-	bool LockMutex(bigtime_t timeOut) const {
+	bool LockMutex (bigtime_t timeOut) const {
 		if (!fMutex) {
 			return false;
 		}
@@ -439,10 +453,10 @@ class PretendoWindow : public BWindow, public nes::FrameOutput
 
 		return fMutex->Unlock();
 	}
-	
+
 	private:
 	latched_scroll_t fLatchedScroll;
-	
+
 	public:
 	// called by emulator thread
 	virtual void SetLatchedScroll (uint32_t x, uint32_t y) {
@@ -450,7 +464,7 @@ class PretendoWindow : public BWindow, public nes::FrameOutput
 		fLatchedScroll.scroll_y.store(y, std::memory_order_relaxed);
 		fLatchedScroll.frame_id.fetch_add(1, std::memory_order_release);
 	}
-    
+
 	public:
 	// called by ui thread
 	bool GetLatchedScroll (uint32 &x, uint32 &y, uint32 &frameId) const {
@@ -459,7 +473,7 @@ class PretendoWindow : public BWindow, public nes::FrameOutput
 		y = fLatchedScroll.scroll_y.load(std::memory_order_relaxed);
 		return true;
 	}
-	
+
 	// debug things
 	public:
 	void ConnectDebugViews();
@@ -468,21 +482,29 @@ class PretendoWindow : public BWindow, public nes::FrameOutput
 	void DebugStepFrame();
 	void InvalidateDebugViews();
 	void JumpCPUDisasmToAddress (uint16 address);
-	
+	void UpdateDebuggerActivation();
+
 	private:
 	void StartEmulatorForRunning();
 	void EnsureDebugSessionStarted();
-	void StartEmulatorForDebugging();
+	bool PrepareDebuggerExecution();
+	void NotifyCPUDisasmExecutionComplete();
 	bool fDebuggerPausedEmulation = false;
-	
+
 	 // emulator state
 	public:
 	bool IsEmulatorRunning() const;
 	bool IsEmulatorPaused() const;
 	
-	// close callbacks    
-    public:
-    void ROMInfoWindowClosed();
+		// CPU trace snapshot acquisition
+	private:
+	bool CaptureCPUTraceSnapshot (nes::cpu::trace_entry_t *entries,
+								  uint32 capacity, uint32 &count);
+	void HandleCPUTraceSnapshotRequest (BMessage *message);
+
+	// close callbacks
+	public:
+	void ROMInfoWindowClosed();
 	void PaletteWindowClosed();
 	void InputWindowClosed();
 	void PatternTable1WindowClosed();
@@ -501,28 +523,28 @@ class PretendoWindow : public BWindow, public nes::FrameOutput
 	void ZeroPageWindowClosed();
 	void BreakPointWindowClosed();
 	void APUStatusWindowClosed();
-    void APUWriteLogWindowClosed();
-    void APUExplorerWindowClosed();
-    void APUScopeWindowClosed();
-    void APUFrameSequencerWindowClosed();
-    void MapperExplorerWindowClosed();
-    
-    public:
+	void APUWriteLogWindowClosed();
+	void APUExplorerWindowClosed();
+	void APUScopeWindowClosed();
+	void APUFrameSequencerWindowClosed();
+	void MapperExplorerWindowClosed();
+
+	public:
 	void HighlightPaletteDebugger (bool sprites, int32 palette, int32 entry = -1);
-    void ClearPaletteDebuggerHighlight();
-    
-    // keyboard/input
-    public:
-    void HandleEmulatorKey (int32 key, bool pressed);
+	void ClearPaletteDebuggerHighlight();
+
+	// keyboard/input
+	public:
+	void HandleEmulatorKey (int32 key, bool pressed);
 	void ClearControllerInput();
 	void CheckKey (int32 index, int32 key);
-    void ReadKeyStates();
-    key_info fKeyStates;
-    bool fToolInputActive = false;
-    
-    // tool things
-    private:
-    void BeginToolInput();
+	void ReadKeyStates();
+	key_info fKeyStates;
+	bool fToolInputActive = false;
+
+	// tool things
+	private:
+	void BeginToolInput();
 	void EndToolInput();
 	void ResetToolInput();
 	bool ToolInputActive() const;
@@ -530,14 +552,14 @@ class PretendoWindow : public BWindow, public nes::FrameOutput
 	int32 CountVisibleToolWindows() const;
 	int32 fToolInputDepth = 0;
 	bool fToolWindowsSuspendedForFullScreen = false;
-	
+
 	// fullscreen things
 	private:
-	void SuspendToolWindowsForFullScreen();
+	bool SuspendToolWindowsForFullScreen();
 	void RestoreToolWindowsAfterFullScreen();
 	bool HideToolWindowForFullScreen (BWindow *window);
 	void ShowToolWindowAfterFullScreen (BWindow *window, bool wasVisible);
-	
+
 
 	// debug children things
 	private:
@@ -573,11 +595,11 @@ class PretendoWindow : public BWindow, public nes::FrameOutput
 	bool fWasAPUExplorerWindowVisibleBeforeFullScreen = false;
 	bool fWasAPUScopeWindowVisibleBeforeFullScreen = false;
 	bool fWasAPUFrameSequencerWindowVisibleBeforeFullScreen = false;
-	
+
 	bool fWasMapperExplorerWindowVisibleBeforeFullScreen = false;
-	
-	
-    // keys
+
+
+	// keys
 	private:
 	uint8 fUpKey;
 	uint8 fDownKey;
@@ -587,74 +609,74 @@ class PretendoWindow : public BWindow, public nes::FrameOutput
 	uint8 fStartKey;
 	uint8 fBKey;
 	uint8 fAKey;
-	
+
 	public:
 	uint8 UpKey() {
 		return fUpKey;
 	}
-	
+
 	uint8 DownKey() {
 		return fDownKey;
 	}
-	
+
 	uint8 LeftKey() {
 		return fLeftKey;
 	}
-	
+
 	uint8 RightKey() {
 		return fRightKey;
 	}
-	
+
 	uint8 SelectKey() {
 		return fSelectKey;
 	}
-	
+
 	uint8 StartKey() {
 		return fStartKey;
 	}
-	
+
 	uint8 BKey() {
 		return fBKey;
 	}
-	
+
 	uint8 AKey() {
 		return fAKey;
 	}
-	
+
 	public:
 	void SetUpKey (uint8 key) {
 		fUpKey = key;
 	}
-	
+
 	void SetDownKey (uint8 key) {
 		fDownKey = key;
 	}
-	
+
 	void SetLeftKey (uint8 key) {
 		fLeftKey = key;
 	}
-	
+
 	void SetRightKey (uint8 key) {
 		fRightKey = key;
 	}
-	
+
 	void SetSelectKey (uint8 key) {
 		fSelectKey = key;
 	}
-	
+
 	void SetStartKey (uint8 key) {
 		fStartKey = key;
 	}
-	
+
 	void SetBKey (uint8 key) {
 		fBKey = key;
 	}
-	
+
 	void SetAKey (uint8 key) {
 		fAKey = key;
-	}	
+	}
 };
 
-				
+
 #endif // _PRETENDO_WINDOW_H_
 

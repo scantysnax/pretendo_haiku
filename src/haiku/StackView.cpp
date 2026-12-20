@@ -490,8 +490,14 @@ StackView::Pulse()
 //
 // Draws the Stack debugger controls panel.
 //
-// The top rows summarize mouse and keyboard controls. The Break row shows the
-// current SP-threshold break configuration and stack-wrap break state.
+// The top rows summarize mouse and keyboard controls, including snapshot
+// refresh, history clearing, navigation, and alternate stack views.
+//
+// The Break row displays the current SP-threshold BreakPoint configuration,
+// its armed or hit state, and the stack-wrap BreakPoint state.
+//
+// Keyboard instructions are provided for toggling both BreakPoint types
+// and adjusting the SP threshold.
 //
 // Parameters:
 //   None.
@@ -533,8 +539,8 @@ StackView::DrawHeaderUI()
 		y += lineH;
 	};
 
-	drawLV("Mouse:", "click/clear   R refresh   C clear");
-	drawLV("Keys:", "Arrows move   F follow   G resume   H history   K possible calls   T execution stack");
+	drawLV("Mouse:", "Click/clear   R refresh   C clear history");
+	drawLV("Keys:", "Arrows move   F follow   G resume   H history   K calls   T tracked");
 
 	/*
 	 * Break row.
@@ -565,8 +571,8 @@ StackView::DrawHeaderUI()
 	SetFont(&normalFont);
 
 	BString remainder;
-	remainder.SetToFormat(" %s   [ ] threshold   S wrap %s", spBreakState,
-						  nes::cpu::debug_stack_wrap_break_enabled() ? "ON" : "OFF");
+	remainder.SetToFormat(" %s   B toggle SP   [ ] threshold   S wrap %s", spBreakState,
+						nes::cpu::debug_stack_wrap_break_enabled() ? "ON" : "OFF");
 	DrawString(remainder.String(), BPoint(afterSP, y));
 	SetFont(&normalFont);
 }
@@ -582,9 +588,12 @@ StackView::DrawHeaderUI()
 //
 // The right column shows stack usage plus a priority status line:
 //
-//   1. Stack warning, if one is active.
-//   2. The exact SP transition that caused a stack breakpoint.
+//   1. The exact SP transition that caused an active stack breakpoint.
+//   2. Stack warning, if one is active.
 //   3. Peak observed stack depth otherwise.
+//
+// A latched stack breakpoint takes precedence over ordinary stack warnings
+// so the reason for debugger suspension remains visible.
 //
 // For an SP-threshold breakpoint, the transition is displayed as:
 //
@@ -654,7 +663,7 @@ StackView::DrawStackSummaryPanel()
 		SetFont(fixedValue ? &fixed : &prevFont);
 		SetHighColor(0, 0, 0);
 		DrawString(value, BPoint(rightValueX, rightY));
-		
+
 		rightY += lineH;
 	};
 
@@ -677,26 +686,35 @@ StackView::DrawStackSummaryPanel()
 	s.SetToFormat("%ld", static_cast<long>(freeBytes));
 	drawRightLV("Free:", s.String(), false);
 
-	const char *warning = StackWarningText();
+	/*
+	 * Give a latched stack breakpoint priority over ordinary stack
+	 * warnings.  The exact transition must remain visible while
+	 * execution is suspended by the breakpoint.
+	 */
+	const nes::cpu::break_reason reason = nes::cpu::debug_breakpoint_hit()
+			? nes::cpu::debug_break_reason() : nes::cpu::DEBUG_BREAK_NONE;
 
-	if (warning != nullptr) {
-		drawRightLV("Warning:", warning, false);
-	} else if (nes::cpu::debug_breakpoint_hit()) {
-		const nes::cpu::break_reason reason = nes::cpu::debug_break_reason();
+	if (reason == nes::cpu::DEBUG_BREAK_STACK_SP) {
+		s.SetToFormat("$%02X -> $%02X", nes::cpu::debug_stack_break_old_s(),
+				nes::cpu::debug_stack_break_new_s());
 
-		if (reason == nes::cpu::DEBUG_BREAK_STACK_SP) {
-			s.SetToFormat("$%02X -> $%02X", nes::cpu::debug_stack_break_old_s(),nes::cpu::debug_stack_break_new_s());
-			drawRightLV("Break: SP", s.String(), true);
-		} else if (reason == nes::cpu::DEBUG_BREAK_STACK_WRAP) {
-			s.SetToFormat("$%02X -> $%02X", nes::cpu::debug_stack_break_old_s(), nes::cpu::debug_stack_break_new_s());
-			drawRightLV("Break: wrap", s.String(), true);
+		drawRightLV("Break: SP", s.String(), true);
+
+	} else if (reason == nes::cpu::DEBUG_BREAK_STACK_WRAP) {
+		s.SetToFormat("$%02X -> $%02X", nes::cpu::debug_stack_break_old_s(),
+				nes::cpu::debug_stack_break_new_s());
+
+		drawRightLV("Break: wrap", s.String(), true);
+
+	} else {
+		const char *warning = StackWarningText();
+
+		if (warning != nullptr) {
+			drawRightLV("Warning:", warning, false);
 		} else {
 			s.SetToFormat("%u", static_cast<unsigned>(fPeakStackDepth));
 			drawRightLV("Peak:", s.String(), false);
 		}
-	} else {
-		s.SetToFormat("%u", static_cast<unsigned>(fPeakStackDepth));
-		drawRightLV("Peak:", s.String(), false);
 	}
 
 	SetFont(&prevFont);

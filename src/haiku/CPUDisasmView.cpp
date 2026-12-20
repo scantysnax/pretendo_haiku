@@ -98,10 +98,11 @@ CPUDisasmView::~CPUDisasmView()
 // -----------------------------------------------------------------------------
 // CPUDisasmView::AttachedToWindow
 //
-// Creates the scrollbar after the disassembly view is attached to its window,
-// lays out the view, and initializes the disassembly position.  If a ROM is
-// already loaded, ResetView() jumps to the reset-vector target so opening the
-// disassembler after loading a ROM starts in the expected code area.
+// Creates the scrollbar after the disassembly view is attached to its
+// window, lays out the view, and initializes the disassembly position.
+//
+// ResetView() selects the initial disassembly context according to the
+// current emulator execution state.
 //
 // Parameters:
 //   None.
@@ -124,7 +125,7 @@ CPUDisasmView::AttachedToWindow()
 	LayoutScrollBar();
 
 	MakeFocus(true);
-	
+
 	ResetView();
 }
 
@@ -188,17 +189,24 @@ CPUDisasmView::Pulse()
 //
 // Handles CPU disassembly viewer controls.
 //
-// Space freezes or unfreezes the disassembly view.  Freezing captures the CPU
-// registers and complete debugger-visible CPU memory snapshot so mapper changes
-// and subsequent CPU execution cannot alter the frozen disassembly.
+// Space freezes or unfreezes the disassembly view. Freezing captures the
+// effective display PC, CPU registers, and complete debugger-visible CPU
+// memory snapshot so subsequent execution cannot alter the frozen contents.
+//
+// When follow-PC mode is enabled, freezing and unfreezing reposition the
+// disassembly through JumpToCurrentPC(). Manual navigation is preserved
+// when follow-PC mode is disabled.
 //
 // S enters debugger step mode and advances one CPU instruction.
 // V advances one full video frame while debugger-paused.
 // G resumes normal emulator execution.
+//
+// Debugger execution commands are dispatched asynchronously to the main
+// emulator window. The disassembly view is refreshed upon completion.
+//
 // F toggles follow-PC mode.
-// P returns the view to the current PC and clears row selection.
-// B toggles an execute breakpoint at the selected row, or at the current/frozen
-// PC if no row is selected.
+// P returns the view to the effective display PC and clears row selection.
+// B toggles an execute breakpoint at the selected row or current PC.
 // C clears execute BreakPoints.
 // R jumps to the RESET vector.
 // N jumps to the NMI vector.
@@ -244,24 +252,17 @@ CPUDisasmView::KeyDown (const char *bytes, int32 numBytes)
 				CaptureFrozenSnapshot();
 
 				fFreezeUpdates = true;
-
-				if (fFollowPC) {
-					fBaseAddress = FindContextBase(fFrozenPC, 5);
-					UpdateScrollBar();
-				}
 			} else {
 				fFreezeUpdates = false;
 				fHaveFrozenSnapshot = false;
-
-				if (fFollowPC) {
-					nes::cpu::cpu_state_t state = nes::cpu::debug_state();
-					fBaseAddress = FindContextBase(state.pc, 5);
-
-					UpdateScrollBar();
-				}
 			}
 
-			Invalidate();
+			if (fFollowPC) {
+				JumpToCurrentPC();
+			} else {
+				Invalidate();
+			}
+
 			break;
 		}
 
@@ -284,22 +285,16 @@ CPUDisasmView::KeyDown (const char *bytes, int32 numBytes)
 				Invalidate();
 			}
 			break;
-		
+
 		case 's':
 		case 'S':
 			fFreezeUpdates = false;
 			fHaveFrozenSnapshot = false;
 
-			if (nes::cpu::debug_breakpoint_hit()) {
-				nes::cpu::debug_skip_breakpoint_once();
-				nes::cpu::debug_clear_breakpoint_hit();
-			}
-
 			if (fParent) {
 				fParent->DebugStepInstruction();
 			}
 
-			JumpToCurrentPC();
 			break;
 
 		case 'v':
@@ -307,16 +302,10 @@ CPUDisasmView::KeyDown (const char *bytes, int32 numBytes)
 			fFreezeUpdates = false;
 			fHaveFrozenSnapshot = false;
 
-			if (nes::cpu::debug_breakpoint_hit()) {
-				nes::cpu::debug_skip_breakpoint_once();
-				nes::cpu::debug_clear_breakpoint_hit();
-			}
-
 			if (fParent) {
 				fParent->DebugStepFrame();
 			}
 
-			JumpToCurrentPC();
 			break;
 
 		case 'g':
@@ -328,7 +317,6 @@ CPUDisasmView::KeyDown (const char *bytes, int32 numBytes)
 				fParent->DebugResumeExecution();
 			}
 
-			JumpToCurrentPC();
 			break;
 
 		case 'f':
@@ -341,29 +329,21 @@ CPUDisasmView::KeyDown (const char *bytes, int32 numBytes)
 			fHasSelectedAddress = false;
 			fSelectedAddress = 0x0000;
 
-			if (fFreezeUpdates) {
-				fFollowPC = true;
-				fBaseAddress = FindContextBase(fFrozenPC, 5);
-
-				UpdateScrollBar();
-			} else {
-				JumpToCurrentPC();
-			}
-
-			Invalidate();
+			JumpToCurrentPC();
 			break;
 
 		case 'b':
 		case 'B':
 		{
-			uint16 address = 0x0000;
-
-			if (fHasSelectedAddress) {
-				address = fSelectedAddress;
-			} else {
-				nes::cpu::cpu_state_t state = nes::cpu::debug_state();
-				address = fFreezeUpdates ? fFrozenPC : state.pc;
-			}
+			/*
+			 * A manually selected instruction takes priority.
+			 * Otherwise, use the effective disassembly address,
+			 * including frozen snapshots, RESET-vector previews,
+			 * debugger hit addresses, and mid-instruction stops.
+			 */
+			const uint16 address = fHasSelectedAddress
+					? fSelectedAddress
+					: GetDisplayPC();
 
 			if (nes::cpu::debug_has_execute_breakpoint(address)) {
 				nes::cpu::debug_remove_execute_breakpoint(address);
@@ -430,6 +410,39 @@ CPUDisasmView::KeyDown (const char *bytes, int32 numBytes)
 
 		default:
 			BView::KeyDown(bytes, numBytes);
+			break;
+	}
+}
+
+
+// -----------------------------------------------------------------------------
+// CPUDisasmView::MessageReceived
+//
+// Handles debugger execution completion notifications.
+//
+// Instruction stepping, frame stepping, and execution resume are performed
+// asynchronously by the main emulator window. Refresh the disassembly
+// context after the requested operation has completed.
+//
+// Parameters:
+//   message - Incoming Haiku message.
+//
+// Returns:
+//   Nothing.
+// -----------------------------------------------------------------------------
+void
+CPUDisasmView::MessageReceived (BMessage *message)
+{
+	switch (message->what) {
+		case kCPUDisasmExecutionComplete:
+			fFreezeUpdates = false;
+			fHaveFrozenSnapshot = false;
+
+			JumpToCurrentPC();
+			break;
+
+		default:
+			BView::MessageReceived(message);
 			break;
 	}
 }
@@ -511,15 +524,14 @@ CPUDisasmView::Draw (BRect updateRect)
 // -----------------------------------------------------------------------------
 // CPUDisasmView::ResetView
 //
-// Resets the disassembly view state after a ROM load or emulator reset.
+// Resets the disassembly view state, clears any frozen snapshot and
+// selected address, and establishes the initial disassembly position.
 //
-// When a ROM is loaded, the disassembler opens at the target of the 6502 RESET
-// vector at $FFFC/$FFFD.  The view starts in manual mode so the reset entry
-// point remains visible even if the CPU has not yet begun execution or its live
-// PC currently points somewhere else.
+// If emulation is running or paused, follow the current CPU program
+// counter. If a ROM is loaded but emulation is stopped, display the
+// RESET vector target instead.
 //
-// Pressing P or enabling Follow-PC later reconnects the disassembly view to the
-// live CPU program counter.
+// Without a loaded ROM, reset the base address to zero.
 //
 // Parameters:
 //   None.
@@ -531,6 +543,7 @@ void
 CPUDisasmView::ResetView()
 {
 	fFreezeUpdates = false;
+	fHaveFrozenSnapshot = false;
 	fFollowPC = false;
 	fFrozenPC = 0x0000;
 
@@ -538,7 +551,12 @@ CPUDisasmView::ResetView()
 	fSelectedAddress = 0x0000;
 
 	if (HasROMLoaded()) {
-		JumpToVector(0xfffc);
+		if (fParent && fParent->IsEmulatorRunning()) {
+			JumpToCurrentPC();
+		} else {
+			JumpToVector(0xfffc);
+		}
+
 		return;
 	}
 
@@ -554,18 +572,21 @@ CPUDisasmView::ResetView()
 //
 // Draws the CPU disassembly header panel.
 //
-// The header shows the current display PC, debugger-hit status, accumulated hit
-// count for the condition responsible for the current stop, running/frozen/
+// The header shows the effective display PC, debugger-hit status, accumulated
+// hit count for the condition responsible for the current stop, running/frozen/
 // follow state, selected row state, register summary, current instruction, and
 // debugger controls.
 //
+// When a ROM is loaded but emulation has not started, the RESET vector target
+// is displayed as a preview of the initial execution address.
+//
 // In frozen mode, the displayed PC, CPU registers, processor status, and current
-// instruction all come from the captured disassembly snapshot.  This keeps the
+// instruction all come from the captured disassembly snapshot. This keeps the
 // header consistent with the frozen instruction listing while execution
 // continues in the emulator.
 //
 // Execute BreakPoints, READ watchpoints, and WRITE watchpoints maintain separate
-// hit counters.  The current debugger break reason therefore determines which
+// hit counters. The current debugger break reason therefore determines which
 // counter is displayed.
 //
 // For memory watchpoints, debug_breakpoint_hit_address() identifies the CPU
@@ -573,7 +594,7 @@ CPUDisasmView::ResetView()
 // identifies the watched memory address whose READ/WRITE hit counter must be
 // queried.
 //
-// The instruction color legend is intentionally not drawn here.  It belongs in
+// The instruction color legend is intentionally not drawn here. It belongs in
 // the instruction panel below the header so the top area stays readable.
 //
 // Parameters:
@@ -602,23 +623,20 @@ CPUDisasmView::DrawHeaderPanel()
 	}
 
 	nes::cpu::cpu_state_t state = nes::cpu::debug_state();
-	uint16 displayPC = state.pc;
+
+	const uint16 displayPC = GetDisplayPC();
+
 	uint8 displayA = state.a;
 	uint8 displayX = state.x;
 	uint8 displayY = state.y;
 	uint8 displayS = state.s;
 	uint8 displayP = state.p;
 
-	if (nes::cpu::debug_breakpoint_hit()) {
-		displayPC = nes::cpu::debug_breakpoint_hit_address();
-	}
-
 	/*
 	 * Frozen mode uses the complete CPU state captured with the disassembly
 	 * snapshot rather than mixing frozen instructions with live registers.
 	 */
 	if (fFreezeUpdates && fHaveFrozenSnapshot) {
-		displayPC = fFrozenPC;
 		displayA = fFrozenA;
 		displayX = fFrozenX;
 		displayY = fFrozenY;
@@ -626,8 +644,15 @@ CPUDisasmView::DrawHeaderPanel()
 		displayP = fFrozenP;
 	}
 
-	const bool breakpointHit = nes::cpu::debug_breakpoint_hit();
-	const uint16 breakpointHitAddress = nes::cpu::debug_breakpoint_hit_address();
+	const bool resetPreview =
+		!(fFreezeUpdates && fHaveFrozenSnapshot) &&
+		fParent && !fParent->IsEmulatorRunning();
+
+	const bool breakpointHit =
+		!resetPreview && nes::cpu::debug_breakpoint_hit();
+
+	const uint16 breakpointHitAddress =
+		nes::cpu::debug_breakpoint_hit_address();
 
 	BFont fixed(be_fixed_font);
 	fixed.SetSize(11.0f);
@@ -657,7 +682,8 @@ CPUDisasmView::DrawHeaderPanel()
 	float x = panel.left + 10.0f;
 	float y = panel.top + 20.0f;
 
-	drawText("PC: ", x, y, rgb_color{35, 35, 35, 255});
+	drawText(resetPreview ? "RESET PC: " : "PC: ", x, y,
+		rgb_color{35, 35, 35, 255});
 
 	value.SetToFormat("$%04X", displayPC);
 
@@ -700,11 +726,11 @@ CPUDisasmView::DrawHeaderPanel()
 
 		/*
 		 * Execute BreakPoints and memory watchpoints have accumulated
-		 * hit counters.  Stack conditions currently do not.
+		 * hit counters. Stack conditions currently do not.
 		 */
 		if (breakReason == nes::cpu::DEBUG_BREAK_EXECUTE
-			|| breakReason == nes::cpu::DEBUG_BREAK_MEMORY_READ
-			|| breakReason == nes::cpu::DEBUG_BREAK_MEMORY_WRITE) {
+				|| breakReason == nes::cpu::DEBUG_BREAK_MEMORY_READ
+				|| breakReason == nes::cpu::DEBUG_BREAK_MEMORY_WRITE) {
 
 			drawText("  hits: ", x, y, rgb_color{170, 0, 0, 255});
 
@@ -740,7 +766,8 @@ CPUDisasmView::DrawHeaderPanel()
 
 	y = panel.top + 44.0f;
 
-	DrawRegisterSummary(BPoint(panel.left + 10.0f, y), displayA, displayX, displayY, displayS, displayP);
+	DrawRegisterSummary(BPoint(panel.left + 10.0f, y),
+		displayA, displayX, displayY, displayS, displayP);
 
 	y = panel.top + 68.0f;
 
@@ -749,9 +776,11 @@ CPUDisasmView::DrawHeaderPanel()
 	BString instructionText;
 
 	if (line.operand.Length() > 0) {
-		instructionText.SetToFormat("$%04X: %s %s", line.address, line.mnemonic.String(), line.operand.String());
+		instructionText.SetToFormat("$%04X: %s %s", line.address,
+			line.mnemonic.String(), line.operand.String());
 	} else {
-		instructionText.SetToFormat("$%04X: %s", line.address, line.mnemonic.String());
+		instructionText.SetToFormat("$%04X: %s", line.address,
+			line.mnemonic.String());
 	}
 
 	SetFont(&fixed);
@@ -761,8 +790,8 @@ CPUDisasmView::DrawHeaderPanel()
 	SetFont(&normal);
 	SetHighColor(70, 70, 70);
 	DrawString("Space: freeze   S: step   V: frame   G: run   F: follow   P: PC   B: breakpoint"
-				"   C: clear BP   Enter: center   Esc: clear   R: reset N: NMI I: IRQ vectors",
-				BPoint(panel.left + 10.0f, panel.top + 98.0f));
+			"   C: clear BP   Enter: center   Esc: clear   R: reset N: NMI I: IRQ vectors",
+			BPoint(panel.left + 10.0f, panel.top + 98.0f));
 
 	SetFont(&normal);
 }
@@ -773,22 +802,29 @@ CPUDisasmView::DrawHeaderPanel()
 //
 // Draws disassembled CPU instructions.
 //
-// During normal execution, the current CPU PC is marked with the instruction
-// arrow.  When execution is stopped by a debugger condition, the arrow instead
-// marks the instruction responsible for that stop.  This is important for
-// memory READ/WRITE watchpoints because the CPU PC may already have advanced
+// The active instruction marker follows the effective display PC returned
+// by GetDisplayPC().
+//
+// When a ROM is loaded but emulation is stopped, the marker identifies
+// the RESET vector target. In follow-PC mode, this address is positioned
+// at the first instruction row without preceding instruction context.
+//
+// During normal execution, the current CPU PC is marked. When execution is
+// stopped by a debugger condition, the marker instead identifies the
+// instruction responsible for that stop. This is important for memory
+// READ/WRITE watchpoints because the CPU PC may already have advanced
 // beyond the instruction that performed the memory access.
 //
-// A frozen disassembly view takes precedence over both live-PC and debugger-hit
-// positioning.
+// A frozen disassembly snapshot takes precedence over RESET vector, live-PC,
+// and debugger-hit positioning.
 //
-// When follow-PC mode is active, the visible disassembly range follows the
-// effective display PC.
+// During active emulation, follow-PC mode displays preceding instructions
+// to provide context around the effective display PC.
 //
 // Instruction-row traversal stops at the end of the 16-bit CPU address space.
 // An instruction beginning near $FFFF may fetch operand bytes using normal
-// 6502 address wrapping, but the disassembly list itself never wraps around and
-// begins displaying $0000 as the next sequential row.
+// 6502 address wrapping, but the disassembly list itself never wraps around
+// and begins displaying $0000 as the next sequential row.
 //
 // Parameters:
 //   None.
@@ -799,8 +835,8 @@ CPUDisasmView::DrawHeaderPanel()
 void
 CPUDisasmView::DrawDisasmPanel()
 {
-	const float rightEdge = (fScrollBar && !fScrollBar->IsHidden()) 
-							? fScrollBar->Frame().left - 4.0f : Bounds().right - 4.0f;
+	const float rightEdge = (fScrollBar && !fScrollBar->IsHidden())
+		? fScrollBar->Frame().left - 4.0f : Bounds().right - 4.0f;
 
 	BRect panel(4.0f, 124.0f, rightEdge, Bounds().bottom - 8.0f);
 	::DrawDebugPanel(this, panel, "Instructions");
@@ -824,31 +860,28 @@ CPUDisasmView::DrawDisasmPanel()
 
 	const float lineH = ceilf(fh.ascent + fh.descent + fh.leading) + 1.0f;
 
-	nes::cpu::cpu_state_t state = nes::cpu::debug_state();
+	/*
+	 * Resolve the instruction marker from the current display state,
+	 * including frozen snapshots, the RESET vector, and debugger hits.
+	 */
+	const uint16 displayPC = GetDisplayPC();
 
 	/*
-	 * Normally the instruction marker follows the CPU's live PC.
+	 * While emulation is stopped, position the RESET vector target
+	 * at the first instruction row.
 	 *
-	 * A debugger hit is different: for memory watchpoints the CPU PC may
-	 * already have advanced, while debug_breakpoint_hit_address() preserves
-	 * the starting address of the instruction responsible for the stop.
+	 * During active emulation, display preceding instructions to
+	 * provide context around the current execution position.
+	 *
+	 * Frozen snapshots and manual navigation retain their existing
+	 * disassembly base address.
 	 */
-	uint16 displayPC = state.pc;
-
-	if (nes::cpu::debug_breakpoint_hit()) {
-		displayPC = nes::cpu::debug_breakpoint_hit_address();
-	}
-
-	/*
-	 * A frozen view intentionally preserves its captured PC regardless of
-	 * subsequent CPU or debugger state.
-	 */
-	if (fFreezeUpdates) {
-		displayPC = fFrozenPC;
-	}
-
 	if (fFollowPC && !fFreezeUpdates) {
-		fBaseAddress = FindContextBase(displayPC, 5);
+		if (fParent && !fParent->IsEmulatorRunning()) {
+			fBaseAddress = displayPC;
+		} else {
+			fBaseAddress = FindContextBase(displayPC, 5);
+		}
 
 		UpdateScrollBar();
 	}
@@ -870,7 +903,8 @@ CPUDisasmView::DrawDisasmPanel()
 	y += lineH + 8.0f;
 
 	SetHighColor(120, 120, 120);
-	StrokeLine(BPoint(panel.left + 8.0f, y - 8.0f), BPoint(panel.right - 8.0f, y - 8.0f));
+	StrokeLine(BPoint(panel.left + 8.0f, y - 8.0f),
+		BPoint(panel.right - 8.0f, y - 8.0f));
 
 	y += 4.0f;
 
@@ -1467,15 +1501,13 @@ CPUDisasmView::DrawDisasmLine (float y, uint16 address, bool active)
 // -----------------------------------------------------------------------------
 // CPUDisasmView::SetFollowPC
 //
-// Enables or disables follow-PC mode.
+// Enables or disables automatic tracking of the effective display PC.
 //
-// In live mode, enabling follow recenters the disassembly around the current
-// CPU PC.  In frozen mode, enabling follow instead recenters around the PC
-// captured by the frozen snapshot so the view never jumps back into live CPU
-// state while frozen.
+// When follow-PC mode is enabled, JumpToCurrentPC() establishes the
+// appropriate disassembly context for the current execution state.
 //
 // Parameters:
-//   follow - true to enable follow-PC mode.
+//   follow - true to enable automatic PC tracking.
 //
 // Returns:
 //   Nothing.
@@ -1483,23 +1515,15 @@ CPUDisasmView::DrawDisasmLine (float y, uint16 address, bool active)
 void
 CPUDisasmView::SetFollowPC (bool follow)
 {
-    fFollowPC = follow;
+	fFollowPC = follow;
 
-    if (fFollowPC) {
-        uint16 displayPC = 0x0000;
+	if (fFollowPC) {
+		JumpToCurrentPC();
+		return;
+	}
 
-        if (fFreezeUpdates && fHaveFrozenSnapshot) {
-			displayPC = fFrozenPC;
-        } else {
-            nes::cpu::cpu_state_t state = nes::cpu::debug_state();
-			displayPC = state.pc;
-        }
-
-        fBaseAddress = FindContextBase(displayPC, 5);
-    }
-
-    UpdateScrollBar();
-    Invalidate();
+	UpdateScrollBar();
+	Invalidate();
 }
 
 
@@ -2358,9 +2382,15 @@ CPUDisasmView::FindInstructionBefore (uint16 address) const
 // -----------------------------------------------------------------------------
 // CPUDisasmView::FindContextBase
 //
-// Finds a disassembly base address a few instruction rows before the current PC.
-// This gives the live disassembly view useful context above and below the active
-// instruction.
+// Finds a disassembly base address a few instruction rows before the
+// current PC.
+//
+// Each preceding instruction must terminate exactly at the next known
+// instruction boundary. If no valid predecessor can be established,
+// stop searching backward rather than introduce a misaligned
+// instruction sequence.
+//
+// This preserves the current PC as a valid disassembly boundary.
 //
 // Parameters:
 //   pc          - Current CPU program counter.
@@ -2375,7 +2405,26 @@ CPUDisasmView::FindContextBase (uint16 pc, int32 linesBefore) const
 	uint16 address = pc;
 
 	for (int32 i = 0; i < linesBefore; i++) {
-		address = FindInstructionBefore(address);
+		if (address == 0x0000) {
+			break;
+		}
+
+		const uint16 candidate = FindInstructionBefore(address);
+
+		if (candidate >= address) {
+			break;
+		}
+
+		const cpu_disasm_line_t line = DisassembleAddress(candidate);
+
+		const uint32 length = (line.length == 0) ? 1 : line.length;
+		const uint32 nextAddress = static_cast<uint32>(candidate) + length;
+
+		if (nextAddress != static_cast<uint32>(address)) {
+			break;
+		}
+
+		address = candidate;
 	}
 
 	return address;
@@ -2401,6 +2450,52 @@ CPUDisasmView::ReadVector (uint16 address) const
 	uint8 hi = nes::bus::debug_read_memory(address + 1);
 
 	return static_cast<uint16>(lo | (hi << 8));
+}
+
+
+// -----------------------------------------------------------------------------
+// CPUDisasmView::GetDisplayPC
+//
+// Returns the effective instruction address represented by the current
+// disassembly state.
+//
+// Frozen snapshots retain their captured instruction address. When a
+// cartridge is loaded but emulation has not started, the RESET vector
+// identifies the initial execution address.
+//
+// During active emulation, a breakpoint-hit address takes priority over
+// the current CPU instruction address.
+//
+// At an instruction boundary, the effective instruction address is the
+// actual CPU program counter. During instruction execution, it identifies
+// the starting address of the executing instruction rather than an operand
+// or intermediate address.
+//
+// This preserves disassembly alignment when debugger execution stops in
+// the middle of an instruction, such as after a PPU frame-step operation.
+//
+// Parameters:
+//   None.
+//
+// Returns:
+//   CPU instruction address to display.
+// -----------------------------------------------------------------------------
+uint16
+CPUDisasmView::GetDisplayPC() const
+{
+	if (fFreezeUpdates && fHaveFrozenSnapshot) {
+		return fFrozenPC;
+	}
+
+	if (HasROMLoaded() && fParent && !fParent->IsEmulatorRunning()) {
+		return ReadVector(0xfffc);
+	}
+
+	if (nes::cpu::debug_breakpoint_hit()) {
+		return nes::cpu::debug_breakpoint_hit_address();
+	}
+
+	return nes::cpu::debug_state().instruction_address;
 }
 
 
@@ -2438,11 +2533,17 @@ CPUDisasmView::JumpToAddress (uint16 address)
 // -----------------------------------------------------------------------------
 // CPUDisasmView::JumpToCurrentPC
 //
-// Returns the disassembly view to the PC represented by its current display
-// state and enables follow-PC mode.
+// Enables follow-PC mode and positions the disassembly view at the
+// effective display PC.
 //
-// Live mode uses the current CPU PC.  Frozen mode uses the PC captured by the
-// frozen snapshot so navigation cannot escape the frozen CPU state.
+// When the view is frozen, the captured PC is positioned at the first
+// instruction row to ensure reliable instruction alignment and highlighting.
+//
+// When emulation is stopped, the RESET vector target is positioned at
+// the first instruction row.
+//
+// During live emulation, up to five preceding instructions are displayed
+// to provide context around the effective display PC.
 //
 // Parameters:
 //   None.
@@ -2453,20 +2554,18 @@ CPUDisasmView::JumpToAddress (uint16 address)
 void
 CPUDisasmView::JumpToCurrentPC()
 {
-    uint16 displayPC = 0x0000;
+	const uint16 displayPC = GetDisplayPC();
 
-    if (fFreezeUpdates && fHaveFrozenSnapshot) {
-		displayPC = fFrozenPC;
-    } else {
-        nes::cpu::cpu_state_t state = nes::cpu::debug_state();
-		displayPC = state.pc;
-    }
+	fFollowPC = true;
 
-    fFollowPC = true;
-	fBaseAddress = FindContextBase(displayPC, 5);
+	if (fFreezeUpdates || (fParent && !fParent->IsEmulatorRunning())) {
+		fBaseAddress = displayPC;
+	} else {
+		fBaseAddress = FindContextBase(displayPC, 5);
+	}
 
-    UpdateScrollBar();
-    Invalidate();
+	UpdateScrollBar();
+	Invalidate();
 }
 
 
@@ -2595,13 +2694,14 @@ CPUDisasmView::ScrollBarChanged (float value)
 // -----------------------------------------------------------------------------
 // CPUDisasmView::CaptureFrozenSnapshot
 //
-// Captures the CPU state and complete CPU-visible address space for frozen
-// disassembly mode.
+// Captures the current disassembly state, including the effective display PC,
+// CPU registers, processor status, and the complete 64 KB CPU memory space.
 //
-// Memory is read through the debugger-safe memory path so the snapshot does not
-// cause CPU bus side effects or trigger debugger memory watchpoints.  Keeping a
-// complete 64 KB image allows the user to navigate through disassembly while
-// frozen without later mapper changes altering the displayed instructions.
+// The effective display PC may represent the RESET vector target, a live
+// CPU instruction, or the instruction responsible for a debugger hit.
+//
+// Frozen disassembly uses the captured memory contents so subsequent CPU
+// execution, RAM writes, and mapper changes cannot alter the snapshot.
 //
 // Parameters:
 //   None.
@@ -2614,7 +2714,7 @@ CPUDisasmView::CaptureFrozenSnapshot()
 {
 	nes::cpu::cpu_state_t state = nes::cpu::debug_state();
 
-	fFrozenPC = state.pc;
+	fFrozenPC = GetDisplayPC();
 	fFrozenA = state.a;
 	fFrozenX = state.x;
 	fFrozenY = state.y;

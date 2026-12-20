@@ -491,7 +491,12 @@ CPUStatusView::DrawTimingPanel()
 		y += lineH;
 	};
 
-	cpu_disasm_line_t line = DisassembleCPU(state.pc);
+	/*
+	 * Decode the current or upcoming instruction rather than the raw
+	 * program counter, which may point to an operand or intermediate
+	 * address when execution stops in the middle of an instruction.
+	 */
+	cpu_disasm_line_t line = DisassembleCPU(state.instruction_address);
 
 	uint16 instructionLength = line.length;
 
@@ -526,7 +531,11 @@ CPUStatusView::DrawTimingPanel()
 
 	drawLVRegular("Emulator:", emulatorState);
 
-	if (nes::cpu::debug_instruction_boundary()) {
+	/*
+	 * Use the boundary state captured with the CPU registers and
+	 * instruction address rather than querying the CPU again.
+	 */
+	if (state.instruction_boundary) {
 		drawLVRegular("Boundary:", "Yes");
 	} else {
 		drawLVRegular("Boundary:", "No");

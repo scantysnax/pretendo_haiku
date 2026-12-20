@@ -1,6 +1,7 @@
 
 #include "PretendoWindow.h"
 
+
 // -----------------------------------------------------------------------------
 // InvalidateWindowContents
 //
@@ -48,7 +49,7 @@ InvalidateWindowContents (BWindow *window)
 //   Nothing.
 // -----------------------------------------------------------------------------
 static void
-ResetCPUDisasmWindow(BWindow *window)
+ResetCPUDisasmWindow (BWindow *window)
 {
 	if (!window) {
 		return;
@@ -84,7 +85,7 @@ ResetCPUDisasmWindow(BWindow *window)
 //   Nothing.
 // -----------------------------------------------------------------------------
 static void
-InvalidateViewTree(BView *view)
+InvalidateViewTree (BView *view)
 {
 	if (!view) {
 		return;
@@ -93,7 +94,7 @@ InvalidateViewTree(BView *view)
 	view->Invalidate(view->Bounds());
 
 	for (int32 i = 0; ; i++) {
-		BView* child = view->ChildAt(i);
+		BView *child = view->ChildAt(i);
 
 		if (!child) {
 			break;
@@ -117,8 +118,7 @@ ResetAPUFrameSequencerWindow (BWindow *window)
 
 	BView *child = window->ChildAt(0);
 
-	APUFrameSequencerView *view =
-		dynamic_cast<APUFrameSequencerView *>(child);
+	APUFrameSequencerView *view = dynamic_cast<APUFrameSequencerView *>(child);
 
 	if (view) {
 		view->ResetView();
@@ -141,8 +141,8 @@ ResetAPUFrameSequencerWindow (BWindow *window)
 //   Nothing.
 // -----------------------------------------------------------------------------
 PretendoWindow::PretendoWindow()
-	: BWindow (BRect (0, 0, screen_size::WIDTH-1, screen_size::HEIGHT-1), 
-				"Pretendo", B_TITLED_WINDOW, B_NOT_RESIZABLE, 0)		
+	: BWindow (BRect (0, 0, screen_size::WIDTH-1, screen_size::HEIGHT-1),
+				"Pretendo", B_TITLED_WINDOW, B_NOT_RESIZABLE, 0)
 {
 	// ui things
 	AddMenu();
@@ -153,21 +153,21 @@ PretendoWindow::PretendoWindow()
 	AddChild(fView);
 	fView->MakeFocus();
 	SetFeel(B_NORMAL_WINDOW_FEEL);
-	
+
 	// setup video buffers
 	void *bitsArea;
 	void *dirtyArea;
-	
+
 	fBitsArea = create_area("pretendo_frame_buffer", &bitsArea, B_ANY_ADDRESS,
-					((screen_size::WIDTH * 2) * (screen_size::HEIGHT * 2) * 4 + 
-						B_PAGE_SIZE-1) & ((uint32)-1 ^ (B_PAGE_SIZE-1)), B_NO_LOCK,
-						B_READ_AREA | B_WRITE_AREA);
-					
+							((screen_size::WIDTH * 2) * (screen_size::HEIGHT * 2) * 4 +
+							B_PAGE_SIZE-1) & ((uint32)-1 ^ (B_PAGE_SIZE-1)), B_NO_LOCK,
+							B_READ_AREA | B_WRITE_AREA);
+
 	fDirtyArea = create_area("pretendo_dirty_buffer", &dirtyArea, B_ANY_ADDRESS,
-					((screen_size::WIDTH * 2) * (screen_size::HEIGHT * 2) * 4 +
-						B_PAGE_SIZE-1) & ((uint32)-1 ^ (B_PAGE_SIZE-1)), B_NO_LOCK, 
-						B_READ_AREA | B_WRITE_AREA);
-					
+							 ((screen_size::WIDTH * 2) * (screen_size::HEIGHT * 2) * 4 +
+							 B_PAGE_SIZE-1) & ((uint32)-1 ^ (B_PAGE_SIZE-1)), B_NO_LOCK,
+							 B_READ_AREA | B_WRITE_AREA);
+
 	if (fBitsArea < B_OK || fDirtyArea < B_OK) {
 		(new BAlert("Error", "Can't allocate video buffers.  Quitting.",
 			"Sorry", nullptr, nullptr, B_WIDTH_AS_USUAL, B_STOP_ALERT))->Go();
@@ -175,18 +175,17 @@ PretendoWindow::PretendoWindow()
 	} else {
 		memset(bitsArea, 0x0, (screen_size::WIDTH*2) * (screen_size::HEIGHT*2) * 4);
 		memset(dirtyArea, 0xff, (screen_size::WIDTH*2) * (screen_size::HEIGHT*2) * 4);
-		
+
 		fBackBuffer.bits = reinterpret_cast<uint8 *>(bitsArea);
 		fDirtyBuffer.bits = reinterpret_cast<uint8 *>(dirtyArea);
 	}
-	
-	// setup BBitmap.  keep it contiguous in memory
-	fBitmap = new BBitmap(BRect(0, 0, screen_size::WIDTH-1, screen_size::HEIGHT-1), 
-							B_CMAP8, false, true);
-	
+
+	fBitmap = new BBitmap(BRect(0, 0, screen_size::WIDTH - 1, screen_size::HEIGHT - 1),
+						  B_RGB32, false, true);
+
 	if (! fBitmap || ! fBitmap->IsValid()) {
-		(new BAlert("Error", "Can't create video bitmap.  Quitting.","Sorry", 
-				    nullptr, nullptr, B_WIDTH_AS_USUAL, B_STOP_ALERT))->Go();
+		(new BAlert("Error", "Can't create video bitmap.  Quitting.","Sorry",
+					nullptr, nullptr, B_WIDTH_AS_USUAL, B_STOP_ALERT))->Go();
 		be_app->PostMessage(B_QUIT_REQUESTED);
 	} else {
 		fBitmapBits = reinterpret_cast<uint8 *>(fBitmap->Bits());
@@ -210,39 +209,53 @@ PretendoWindow::PretendoWindow()
 			delete fOverlayBitmap;
 			fOverlayBitmap = nullptr;
 		}
-		
+
 		fView->SetViewColor(0, 0, 0);
 		ClearBitmap(false);
 		fVideoMenu->ItemAt(2)->SetEnabled(false);
 	}
-	
+
 	// start video
-	fFullScreen = 
-	fFrameworkChanging = false;	
-	fFramework = 
+	fFullScreen =
+	fFrameworkChanging = false;
+	fFramework =
 	fPrevFramework = video_framework::NONE;
 	fDoubled = false;
 	fClear = 0;
-	
+
 	if (overlayOK) {
 		ChangeFramework(video_framework::OVERLAY);
 	} else {
 		ChangeFramework(video_framework::BITMAP);
 	}
-	
-	// we can't change to full screen yet
-	fVideoMenu->ItemAt(video_framework::FULLSCREEN)->SetEnabled(false);
-	
+
+	/*
+	 * Initialize fullscreen menu availability using the
+	 * current stopped emulator state.
+	 */
+	UpdateFullscreenMenuAvailability();
+
 	// sound
 	// we don't need to upscale the buffer size if using the MediaKit, so divide it out
 	fAudioStream = new AudioStream(nes::apu::kOutputFrequency, 8, 1, nes::apu::kBufferSize / 4);
+
+	// ---------------------------------------------------------------------
+	// Initialize the frontend debugger-stop policy before creating the
+	// emulator worker thread.
+	//
+	// No execution-related debugger windows are open at startup.
+	// Configured debugger stops become active when one of those windows
+	// is opened through the frontend.
+	// ---------------------------------------------------------------------
+
+	nes::cpu::debug_set_breaks_enabled(false);
 
 	// this is the emulator processing loop
 	// thread gets a cheeky name, as per Be Book
 	char const *threadNames[] = {
 		"pocket calculator",
-		"keystroke logger", 
-		"bitcoin miner", 
+		"keystroke logger",
+		"bitcoin miner",
 		"password finder",
 		"nsa surveillance thread",
 		"aes encryption cracker",
@@ -252,48 +265,47 @@ PretendoWindow::PretendoWindow()
 		"fibonacci sequence generator",
 		"numbers station"
 	};
-	
+
 	int32 const index = (rand() % 11);
-	fThread = spawn_thread(emulator_thread, threadNames[index], B_DISPLAY_PRIORITY, 
+	fThread = spawn_thread(emulator_thread, threadNames[index], B_DISPLAY_PRIORITY,
 						   reinterpret_cast<void *>(this));
 	if (fThread < B_OK) {
 		// we couldn't spawn the main thread, party over.  everyone go home
 		(new BAlert("Error", "Couldn't spawn main thread.  Quitting.", "Sorry",
 		 nullptr, nullptr, B_WIDTH_AS_USUAL, B_STOP_ALERT))->Go();
-		
+
 		be_app->PostMessage(B_QUIT_REQUESTED);
 	} else {
 		fRunning = false;
 	}
-	
+
 	// we need a mutual exclusion to protect threaded code
 	if (fThread >= B_OK) {
 		fMutex = new Mutex("pretendo_mutex");
 		fMutex->Lock();
 		resume_thread(fThread);
 	}
-	
+
 	fSettingsMessage = new BMessage;
 	LoadSettings();
-	
+
 	// do any post-settings setup
-	
-	// eli: we need to grab the palete from PaletteWindow and apply it
-	// 		this is a super hack, but convenient for now
-	// 		this will call the constructor to set the palette
-	fPaletteWindow = new PaletteWindow(this, false); 
-	
+
+	// Initialize the emulator palette through the PaletteWindow constructor.
+	// The temporary window applies the palette and is then closed.
+	fPaletteWindow = new PaletteWindow(this, false);
+
 	// dispose of this since we don't need it anymore
 	if (fPaletteWindow->Lock()) {
 		fPaletteWindow->Quit();
 		fPaletteWindow = nullptr;
 	}
-	
+
 	// move MenuBarIcon according to window size
 	int32 const scale = static_cast<int32>(fDoubled) + 1;
 	int32 const x = screen_size::WIDTH * scale - MenuBarIcon::WIDTH - MenuBarIcon::PADDING;
 	int32 const y = MenuBarIcon::PADDING;
-	
+
 	fMenuBarIcon->MoveTo(x, y);
 }
 
@@ -410,32 +422,32 @@ PretendoWindow::~PretendoWindow()
 			fAPUStatusWindow->Quit();
 		}
 	}
-	
+
 	if (fAPUWriteLogWindow != nullptr) {
 		if (fAPUWriteLogWindow->Lock()) {
 			fAPUWriteLogWindow->Quit();
 		}
 	}
-	
+
 	if (fAPUExplorerWindow != nullptr) {
 		if (fAPUExplorerWindow->Lock()) {
 			fAPUExplorerWindow->Quit();
 		}
 	}
-	
+
 	if (fAPUScopeWindow != nullptr) {
 		if (fAPUScopeWindow->Lock()) {
 			fAPUScopeWindow->Quit();
 		}
 	}
-	
+
 	if (fAPUFrameSequencerWindow != nullptr) {
 		if (fAPUFrameSequencerWindow->Lock()) {
 			fAPUFrameSequencerWindow->Quit();
 		}
 	}
 
-	
+
 	// PPU tools
 
 	if (fPPUStatusWindow != nullptr) {
@@ -512,16 +524,16 @@ PretendoWindow::~PretendoWindow()
 			fNameTable4Window->Quit();
 		}
 	}
-	
+
 	// Other tools
-	
+
 	if (fMapperExplorerWindow != nullptr) {
 		if (fMapperExplorerWindow->Lock()) {
 			fMapperExplorerWindow->Quit();
 		}
 	}
-	
-	
+
+
 	// General tools
 
 	if (fROMInfoWindow != nullptr) {
@@ -592,48 +604,74 @@ PretendoWindow::MessageReceived (BMessage *message)
 				fView->DrawBitmap(fBitmap, fView->Bounds());
 			}
 			break;
-		
+
 		case messages::CHANGE_RENDER:
-			ChangeFramework(static_cast<video_framework>(fVideoMenu->IndexOf(fVideoMenu->FindMarked())));
-			break;
-		
+		{
+			/*
+			 * Retrieve the requested rendering framework from
+			 * the marked video menu item.
+			 */
+			BMenuItem *requestedItem = fVideoMenu->FindMarked();
+
+			if (requestedItem) {
+				const int32 requestedIndex = fVideoMenu->IndexOf(requestedItem);
+
+				if (requestedIndex >= 0) {
+					ChangeFramework(static_cast<video_framework>(requestedIndex));
+				}
+			}
+
+			/*
+			 * ChangeFramework() may reject the requested transition.
+			 *
+			 * Restore the menu selection from the actual framework
+			 * so a rejected request cannot leave an incorrect menu
+			 * item marked.
+			 */
+			BMenuItem *frameworkItem = fVideoMenu->ItemAt(fFramework);
+
+			if (frameworkItem) {
+				frameworkItem->SetMarked(true);
+			}
+		}
+		break;
+
 		case messages::LEAVE_FULLSCREEN:
 			ChangeFramework(fPrevFramework);
-		 	break;
+			break;
 
 		case messages::FULLSCREEN_READY:
 		{
 			void *screen = nullptr;
 
 		   /*
-	 		* Identify the VideoScreen that generated this notification.
-	 		*/
+			* Identify the VideoScreen that generated this notification.
+			*/
 			if (message->FindPointer("screen", &screen) != B_OK) {
 				break;
 			}
 
 			/*
-	 		 * Ignore stale notifications from an earlier fullscreen
-	 		 * instance or a transition that is no longer pending.
-	 		 */
-			if (screen != fVideoScreen || fFramework != video_framework::FULLSCREEN 
-				|| !fFrameworkChanging) {
+			 * Ignore stale notifications from an earlier fullscreen
+			 * instance or a transition that is no longer pending.
+			 */
+			if (screen != fVideoScreen || fFramework != video_framework::FULLSCREEN || !fFrameworkChanging) {
 				break;
 			}
 
 			/*
-	 		 * Validate the framebuffer before handing it to the renderer.
-	 		 *
-	 		 * The existing fullscreen MMX blitter requires an 8-bit
-	 		 * framebuffer and one byte per source pixel.
-	 		 */
+			 * Validate the framebuffer before handing it to the renderer.
+			 *
+			 * The existing fullscreen MMX blitter requires an 8-bit
+			 * framebuffer and one byte per source pixel.
+			 */
 			if (fVideoScreen->Bits() == nullptr || fVideoScreen->RowBytes() <= 0 ||
 				fVideoScreen->BytesPerPixel() != 1) {
 
 				/*
-		 		 * Convert the invalid-ready notification into the normal
-		 		 * fullscreen failure path.
-		 		 */
+				 * Convert the invalid-ready notification into the normal
+				 * fullscreen failure path.
+				 */
 				BMessage failed(messages::FULLSCREEN_FAILED);
 				failed.AddPointer("screen", fVideoScreen);
 				PostMessage(&failed);
@@ -641,39 +679,39 @@ PretendoWindow::MessageReceived (BMessage *message)
 			}
 
 			/*
-	 		 * Ensure the emulator thread cannot render while the
-	 		 * framebuffer configuration is being changed.
-	 		 */
+			 * Ensure the emulator thread cannot render while the
+			 * framebuffer configuration is being changed.
+			 */
 			if (!LockMutex(500000)) {
 				BMessage failed(messages::FULLSCREEN_FAILED);
 				failed.AddPointer("screen", fVideoScreen);
 				PostMessage(&failed);
 				break;
 			}
-	
+
 			/*
-	 		 * Configure the fullscreen framebuffer.
-	 		 *
-	 		 * The display is 640x480 B_CMAP8, while the MMX blitter
-	 		 * produces a centered 512x480 image from the 256x240
-	 		 * NES back buffer.
-	 		 */
+			 * Configure the fullscreen framebuffer.
+			 *
+			 * The display is 640x480 B_CMAP8, while the MMX blitter
+			 * produces a centered 512x480 image from the 256x240
+			 * NES back buffer.
+			 */
 			SetFrontBuffer(fVideoScreen->Bits(), B_CMAP8, fVideoScreen->BytesPerPixel(), fVideoScreen->RowBytes());
 			fFullScreen = true;
 
 			ClearControllerInput();
 
 			/*
-	 		 * All framebuffer state is initialized. The emulator may
-	 		 * now present completed frames through DrawFullScreen().
-	 		 */
+			 * All framebuffer state is initialized. The emulator may
+			 * now present completed frames through DrawFullScreen().
+			 */
 			fFrameworkChanging = false;
 
 			UnlockMutex();
 		}
 		break;
-		
-		
+
+
 		// -----------------------------------------------------------------------------
 		// FULLSCREEN_FAILED message handler
 		//
@@ -696,35 +734,35 @@ PretendoWindow::MessageReceived (BMessage *message)
 			void *screen = nullptr;
 
 			/*
-	 		 * Retrieve the VideoScreen instance that reported the failure.
-	 		 */
+			 * Retrieve the VideoScreen instance that reported the failure.
+			 */
 			if (message->FindPointer("screen", &screen) != B_OK) {
 				break;
 			}
 
 			/*
-	 		 * Ignore stale notifications or failures received when no
-	 		 * fullscreen connection is pending.
-	 		 */
+			 * Ignore stale notifications or failures received when no
+			 * fullscreen connection is pending.
+			 */
 			if (screen != fVideoScreen || fFramework != video_framework::FULLSCREEN ||!fFrameworkChanging) {
 				break;
 			}
 
 			/*
-	 		 * Cancel the pending fullscreen transition.
-	 		 *
-	 		 * ChangeFramework() rejects overlapping transitions, so this
-	 		 * flag must be cleared before attempting recovery.
-	 		 */
+			 * Cancel the pending fullscreen transition.
+			 *
+			 * ChangeFramework() rejects overlapping transitions, so this
+			 * flag must be cleared before attempting recovery.
+			 */
 			fFrameworkChanging = false;
 
 			/*
-	 		 * Restore the normal windowed bitmap renderer.
-	 		 *
-	 		 * ChangeFramework() handles tearing down VideoScreen,
-	 		 * restoring the bitmap front buffer, and updating the
-	 		 * video framework state.
-	 		 */
+			 * Restore the normal windowed bitmap renderer.
+			 *
+			 * ChangeFramework() handles tearing down VideoScreen,
+			 * restoring the bitmap front buffer, and updating the
+			 * video framework state.
+			 */
 			ChangeFramework(video_framework::BITMAP);
 		}
 		break;
@@ -732,7 +770,7 @@ PretendoWindow::MessageReceived (BMessage *message)
 		case messages::ROM_LOADED:
 			OnLoadROM(message);
 			break;
-			
+
 		case messages::SHOW_OPEN:
 			if (fOpenPanel == nullptr) {
 				fOpenPanel = new ROMFilePanel();
@@ -741,7 +779,7 @@ PretendoWindow::MessageReceived (BMessage *message)
 
 			fOpenPanel->Show();
 			break;
-			
+
 		case B_REFS_RECEIVED:
 		{
 			entry_ref ref;
@@ -753,185 +791,205 @@ PretendoWindow::MessageReceived (BMessage *message)
 					LoadROMPath(path.Path());
 				}
 			}
-			
+
 		} break;
 
 		case messages::FREE_ROM:
 			OnFreeROM();
 			break;
-			
+
 		case messages::ROM_INFO:
 			OnROMInfo();
 			break;
-			
+
 		case messages::SHOW_ABOUT:
 			be_app->PostMessage(B_ABOUT_REQUESTED);
 			break;
-			
+
 		case messages::QUIT:
 			OnQuit();
 			break;
-			
+
 		case messages::CPU_RUN:
 			OnRun();
 			break;
-			
+
 		case messages::CPU_STOP:
 			OnStop();
 			break;
-			
+
 		case messages::CPU_PAUSE:
 			OnPause();
 			break;
-						
+
 		case messages::RST_SOFT:
 			OnSoftReset();
 			break;
-			
+
 		case messages::RST_HARD:
 			OnHardReset();
 			break;
-				
+
+		case messages::DEBUG_STEP_INSTRUCTION:
+			DebugStepInstruction();
+			break;
+
+		case messages::DEBUG_STEP_FRAME:
+			DebugStepFrame();
+			break;
+
+		case messages::DEBUG_RESUME:
+			DebugResumeExecution();
+			break;
+
+		case messages::DEBUG_UPDATE_ACTIVATION:
+			UpdateDebuggerActivation();
+			break;
+
+		case messages::DEBUG_REQUEST_CPU_TRACE:
+			HandleCPUTraceSnapshotRequest(message);
+			break;
+
 		case messages::CFG_INPUT:
 			OnConfigureInput();
 			break;
-			
+
 		case messages::SET_ROMDIR:
 			OnSetRomDirectory();
 			break;
-			
+
 		case messages::ADJ_PALETTE:
 			OnAdjustPalette();
 			break;
-			
-		case messages::VIEW_PTNTBL1:			
+
+		case messages::VIEW_PTNTBL1:
 			OnViewPatternTable1();
 			break;
-			
+
 		case messages::VIEW_PTNTBL2:
 			OnViewPatternTable2();
 			break;
-		
+
 		case messages::VIEW_NTBL1:
 			OnViewNameTable1();
 			break;
-			
+
 		case messages::VIEW_NTBL2:
 			OnViewNameTable2();
 			break;
-			
+
 		case messages::VIEW_NTBL3:
 			OnViewNameTable3();
 			break;
-		
+
 		case messages::VIEW_NTBL4:
 			OnViewNameTable4();
 			break;
-			
+
 		case messages::ENABLE_SQ1:
 			OnAudioSquare1();
 			break;
-			
+
 		case messages::ENABLE_SQ2:
 			OnAudioSquare2();
 			break;
-			
+
 		case messages::ENABLE_TRI:
 			OnAudioTriangle();
 			break;
-			
+
 		case messages::ENABLE_NOISE:
 			OnAudioNoise();
 			break;
-			
+
 		case messages::ENABLE_DMC:
 			OnAudioDMC();
 			break;
-			
+
 		case messages::ENABLE_EXP:
 			OnExpansionAudio(message);
 			break;
-			
+
 		case messages::RECV_ROM_DIR:
 			OnReceiveRomDirectory(message);
 			break;
-			
+
 		case messages::VIEW_PALDBG:
 			OnViewPaletteDebugger();
 			break;
-			
+
 		case messages::VIEW_OAMDBG:
 			OnViewOAMDebugger();
 			break;
-			
+
 		case messages::VIEW_PPUSTAT:
 			OnViewPPUStatusWindow();
 			break;
-			
+
 		case messages::VIEW_PPULOG:
 			OnViewPPUWriteLogWindow();
 			break;
-			
+
 		case messages::VIEW_PPUMEM:
 			OnViewPPUMemoryWindow();
 			break;
-			
+
 		case messages::VIEW_CPUSTAT:
 			OnViewCPUStatusWindow();
 			break;
-			
+
 		case messages::VIEW_CPUDISASM:
 			OnViewCPUDisasmWindow();
 			break;
-			
+
 		case messages::VIEW_CPUMEM:
 			OnViewCPUMemoryWindow();
 			break;
-			
+
 		case messages::VIEW_CPUTRACE:
 			OnViewCPUTraceWindow();
 			break;
-			
+
 		case messages::VIEW_ZERO_PAGE:
 			OnViewZeroPageWindow();
 			break;
-			
+
 		case messages::VIEW_STACK:
 			OnViewStackWindow();
 			break;
-			
+
 		case messages::VIEW_BREAKPOINTS:
 			OnViewBreakPointWindow();
 			break;
-			
+
 		case messages::VIEW_APUSTATUS:
 			OnViewAPUStatusWindow();
 			break;
-			
+
 		case messages::VIEW_APULOG:
 			OnViewAPUWriteLogWindow();
 			break;
-			
+
 		case messages::VIEW_APUEXPLORER:
 			OnViewAPUExplorerWindow();
 			break;
-			
+
 		case messages::VIEW_APUSCOPE:
 			OnViewAPUScopeWindow();
 			break;
-			
+
 		case messages::VIEW_APU_FRAMESEQ:
 			OnViewAPUFrameSequencerWindow();
 			break;
-			
+
 		case messages::VIEW_MAPPER_EXPLORER:
 			OnViewMapperExplorerWindow();
 			break;
-			
+
 		default:
 			break;
 	}
-		
+
 	BWindow::MessageReceived(message);
 }
 
@@ -951,12 +1009,65 @@ PretendoWindow::MessageReceived (BMessage *message)
 void
 PretendoWindow::WindowActivated (bool flag)
 {
-	BWindow::WindowActivated(flag);	
+	BWindow::WindowActivated(flag);
+}
+
+
+// -----------------------------------------------------------------------------
+// PretendoWindow::UpdateFullscreenMenuAvailability
+//
+// Synchronizes fullscreen menu availability with the current emulator
+// execution state and video framework transition state.
+//
+// Fullscreen entry is permitted only while an emulator session is active
+// and execution is neither normally paused nor debugger-suspended.
+//
+// The fullscreen menu item remains available when fullscreen is already
+// active, provided no framework transition is in progress.
+//
+// This function must execute on the main window looper. Automatic
+// debugger suspension is reflected when MenusBeginning() refreshes
+// the menu state.
+//
+// Parameters:
+//   None.
+//
+// Returns:
+//   Nothing.
+// -----------------------------------------------------------------------------
+void
+PretendoWindow::UpdateFullscreenMenuAvailability()
+{
+	if (!fVideoMenu) {
+		return;
+	}
+
+	BMenuItem *fullscreenItem =
+			fVideoMenu->ItemAt(video_framework::FULLSCREEN);
+
+	if (!fullscreenItem) {
+		return;
+	}
+
+	const bool fullscreenEnabled =
+			fRunning
+			&& !fFrameworkChanging
+			&& (fFramework == video_framework::FULLSCREEN
+					|| !IsEmulatorPaused());
+
+	fullscreenItem->SetEnabled(fullscreenEnabled);
 }
 
 
 // -----------------------------------------------------------------------------
 // PretendoWindow::MenusBeginning
+//
+// Updates execution-dependent menu availability and synchronizes the video
+// framework menu with the currently selected rendering framework.
+//
+// Refreshing fullscreen availability here also accounts for automatic
+// BreakPoint and memory watchpoint suspension without requiring the
+// emulator worker thread to modify menu items.
 //
 // Builds the temporary recent-ROM submenu before the menu bar is displayed.
 //
@@ -970,20 +1081,34 @@ void
 PretendoWindow::MenusBeginning()
 {
 	UpdateExpansionAudioMenu();
+	UpdateFullscreenMenuAvailability();
+
+	/*
+	 * The selected rendering framework is authoritative,
+	 * rather than the menu item's previously marked state.
+	 */
+	if (fVideoMenu) {
+		BMenuItem *frameworkItem = fVideoMenu->ItemAt(fFramework);
+
+		if (frameworkItem) {
+			frameworkItem->SetMarked(true);
+		}
+	}
 
 	// set up recently opened ROM menu, we keep 5 most recent
 	// item list count seems to be off by 1
 	int32 const recentItems = 5+1;
 
 	BMenu *menu = BRecentFilesList::NewFileListMenu("Load ROM" B_UTF8_ELLIPSIS,
-													nullptr, nullptr, this->PreferredHandler(),
-													recentItems, false, nullptr, 0,
-													"application/x-vnd.scantysnax-Pretendo");
+			nullptr, nullptr, this->PreferredHandler(),
+			recentItems, false, nullptr, 0,
+			"application/x-vnd.scantysnax-Pretendo");
 
 	fFileMenu->AddItem(new BMenuItem(menu, new BMessage(messages::SHOW_OPEN)), 0);
 
 	BWindow::MenusBeginning();
 }
+
 
 // -----------------------------------------------------------------------------
 // PretendoWindow::MenusEnded
@@ -998,10 +1123,10 @@ PretendoWindow::MenusBeginning()
 // -----------------------------------------------------------------------------
 void
 PretendoWindow::MenusEnded()
-{	
+{
 	// remove the recent files list
 	fFileMenu->RemoveItem(static_cast<int32>(0)); // keep this 32-bit friendly
-	
+
 	BWindow::MenusEnded();
 }
 
@@ -1020,19 +1145,18 @@ PretendoWindow::MenusEnded()
 // -----------------------------------------------------------------------------
 bool
 PretendoWindow::QuitRequested()
-{	
-	// this code is *super* sensitive
-	// kill the mutual exclusion, and wait for the thread to stop
-	// do not touch this code.
-	// do not look at it.
-	// do not even breathe on it.		
+{
+	// Destroy the emulator mutex and wait for the worker thread to exit.
+	//
+	// The shutdown sequence is sensitive to ordering. Preserve this
+	// sequence unless the emulator thread lifecycle is redesigned.
 	status_t ret;
 
 	delete fMutex;
 	fMutex = nullptr;
 
 	wait_for_thread(fThread, &ret);
-	
+
 	fRunning = false;
 	be_app->PostMessage(B_QUIT_REQUESTED);
 
@@ -1056,7 +1180,7 @@ void
 PretendoWindow::ResizeTo (float width, float height)
 {
 	height += fMenuHeight; // account for menubar height
-	
+
 	BWindow::ResizeTo (width, height);
 }
 
@@ -1081,7 +1205,7 @@ PretendoWindow::ResizeTo (float width, float height)
 //   Nothing.
 // -----------------------------------------------------------------------------
 void
-PretendoWindow::Zoom(BPoint origin, float width, float height)
+PretendoWindow::Zoom (BPoint origin, float width, float height)
 {
 	(void)origin;
 	(void)width;
@@ -1115,7 +1239,7 @@ PretendoWindow::Zoom(BPoint origin, float width, float height)
 	/*
 	 * Move the menu-bar icon to the right edge of the resized window.
 	 */
-	fMenuBarIcon->MoveTo(newWidth - MenuBarIcon::icon_size::WIDTH - 
+	fMenuBarIcon->MoveTo(newWidth - MenuBarIcon::icon_size::WIDTH -
 						 MenuBarIcon::icon_size::PADDING, MenuBarIcon::icon_size::PADDING);
 
 	fMenuHeight = fMenuBar->Bounds().IntegerHeight();
@@ -1150,16 +1274,16 @@ PretendoWindow::AddMenu()
 	AddChild(fMenuBar);
 	fFileMenu = new BMenu("File");
 	fMenuBar->AddItem(fFileMenu);
-	
+
 	fEmuMenu = new BMenu("Emulator");
 	fMenuBar->AddItem(fEmuMenu);
-	
+
 	fSettingsMenu = new BMenu("Settings");
 	fMenuBar->AddItem(fSettingsMenu);
-	
+
 	fToolMenu = new BMenu("Tools");
 	fMenuBar->AddItem(fToolMenu);
-	
+
 	// for "Load ROM..." see MenusBeginning and MenusEnded
 	fFileMenu->AddItem(new BMenuItem("Free ROM", new BMessage(messages::FREE_ROM)));
 	fFileMenu->AddItem(new BMenuItem("ROM Info" B_UTF8_ELLIPSIS, new BMessage(messages::ROM_INFO)));
@@ -1167,14 +1291,14 @@ PretendoWindow::AddMenu()
 	fFileMenu->AddItem (new BMenuItem("About" B_UTF8_ELLIPSIS, new BMessage(messages::SHOW_ABOUT)));
 	fFileMenu->AddSeparatorItem();
 	fFileMenu->AddItem(new BMenuItem("Quit", new BMessage(messages::QUIT)));
-	
-	fEmuMenu->AddItem(new BMenuItem("Start", new BMessage(messages::CPU_RUN)));
+
+	fEmuMenu->AddItem(new BMenuItem("Run", new BMessage(messages::CPU_RUN)));
 	fEmuMenu->AddItem(new BMenuItem("Pause", new BMessage(messages::CPU_PAUSE)));
 	fEmuMenu->AddItem(new BMenuItem("Stop", new BMessage(messages::CPU_STOP)));
 	fEmuMenu->AddSeparatorItem();
 	fEmuMenu->AddItem(new BMenuItem("Reset (soft)", new BMessage(messages::RST_SOFT)));
 	fEmuMenu->AddItem(new BMenuItem("Reset (hard)", new BMessage(messages::RST_HARD)));
-	
+
 	fVideoMenu = new BMenu("Video");
 	fSettingsMenu->AddItem(fVideoMenu);
 	fVideoMenu->AddItem(new BMenuItem("None", new BMessage (messages::CHANGE_RENDER)));
@@ -1182,7 +1306,7 @@ PretendoWindow::AddMenu()
 	fVideoMenu->AddItem(new BMenuItem("Overlay", new BMessage(messages::CHANGE_RENDER)));
 	fVideoMenu->AddItem(new BMenuItem("WindowScreen", new BMessage(messages::CHANGE_RENDER), 'F'));
 	fVideoMenu->SetRadioMode(true);
-	
+
 	fAudioMenu = new BMenu("Audio");
 	fSettingsMenu->AddItem(fAudioMenu);
 	fAudioMenu->AddItem(new BMenuItem("Square 1", new BMessage(messages::ENABLE_SQ1)));
@@ -1190,7 +1314,7 @@ PretendoWindow::AddMenu()
 	fAudioMenu->AddItem(new BMenuItem("Triangle", new BMessage(messages::ENABLE_TRI)));
 	fAudioMenu->AddItem(new BMenuItem("Noise", new BMessage(messages::ENABLE_NOISE)));
 	fAudioMenu->AddItem(new BMenuItem("DMC/DPCM", new BMessage(messages::ENABLE_DMC)));
-	
+
 	// eli: move these to settings
 	(fAudioMenu->ItemAt(nes::apu::sound_channel::SQUARE1))->SetMarked(true);
 	(fAudioMenu->ItemAt(nes::apu::sound_channel::SQUARE2))->SetMarked(true);
@@ -1198,15 +1322,15 @@ PretendoWindow::AddMenu()
 	(fAudioMenu->ItemAt(nes::apu::sound_channel::NOISE))->SetMarked(true);
 	(fAudioMenu->ItemAt(nes::apu::sound_channel::DPCM))->SetMarked(true);
 	fAudioMenu->AddSeparatorItem();
-	
+
 	fExpansionAudioMenu = new BMenu("Expansion Audio");
 	fAudioMenu->AddItem(fExpansionAudioMenu);
 	fExpansionAudioMenu->SetEnabled(false);
-	
+
 	fSettingsMenu->AddItem(new BMenuItem("Adjust Palette" B_UTF8_ELLIPSIS, new BMessage(messages::ADJ_PALETTE)));
 	fSettingsMenu->AddItem(new BMenuItem("Setup Input" B_UTF8_ELLIPSIS, new BMessage(messages::CFG_INPUT)));
 	fSettingsMenu->AddItem(new BMenuItem("Set ROM Directory" B_UTF8_ELLIPSIS, new BMessage(messages::SET_ROMDIR)));
-	
+
 	fCPUToolMenu = new BMenu("CPU");
 	fToolMenu->AddItem(fCPUToolMenu);
 	fCPUToolMenu->AddItem(new BMenuItem("View Status" B_UTF8_ELLIPSIS, new BMessage(messages::VIEW_CPUSTAT)));
@@ -1216,7 +1340,7 @@ PretendoWindow::AddMenu()
 	fCPUToolMenu->AddItem(new BMenuItem("View Zero Page" B_UTF8_ELLIPSIS, new BMessage(messages::VIEW_ZERO_PAGE)));
 	fCPUToolMenu->AddItem(new BMenuItem("View Stack" B_UTF8_ELLIPSIS, new BMessage(messages::VIEW_STACK)));
 	fCPUToolMenu->AddItem(new BMenuItem("View Breakpoints" B_UTF8_ELLIPSIS, new BMessage(messages::VIEW_BREAKPOINTS)));
-	
+
 	fPPUToolMenu = new BMenu("PPU");
 	fToolMenu->AddItem(fPPUToolMenu);
 	fPPUToolMenu->AddItem(new BMenuItem("View Status" B_UTF8_ELLIPSIS, new BMessage(messages::VIEW_PPUSTAT)));
@@ -1225,19 +1349,19 @@ PretendoWindow::AddMenu()
 	fPPUToolMenu->AddItem(new BMenuItem("View Palettes" B_UTF8_ELLIPSIS, new BMessage(messages::VIEW_PALDBG)));
 	fPPUToolMenu->AddItem(new BMenuItem("View OAM" B_UTF8_ELLIPSIS, new BMessage(messages::VIEW_OAMDBG)));
 	fPPUToolMenu->AddSeparatorItem();
-	
+
 	fPatternTableMenu = new BMenu("View Pattern Tables");
 	fPatternTableMenu->AddItem(new BMenuItem("1 ($0000)", new BMessage(messages::VIEW_PTNTBL1)));
 	fPatternTableMenu->AddItem(new BMenuItem("2 ($1000)", new BMessage(messages::VIEW_PTNTBL2)));
 	fPPUToolMenu->AddItem(fPatternTableMenu);
-	
+
 	fNameTableMenu = new BMenu("View Name Tables");
 	fNameTableMenu->AddItem(new BMenuItem("1 ($2000)", new BMessage(messages::VIEW_NTBL1)));
 	fNameTableMenu->AddItem(new BMenuItem("2 ($2400)", new BMessage(messages::VIEW_NTBL2)));
 	fNameTableMenu->AddItem(new BMenuItem("3 ($2800)", new BMessage(messages::VIEW_NTBL3)));
 	fNameTableMenu->AddItem(new BMenuItem("4 ($2C00)", new BMessage(messages::VIEW_NTBL4)));
 	fPPUToolMenu->AddItem(fNameTableMenu);
-	
+
 	fAPUToolMenu = new BMenu("APU");
 	fToolMenu->AddItem(fAPUToolMenu);
 	fAPUToolMenu->AddItem(new BMenuItem("View Status" B_UTF8_ELLIPSIS, new BMessage(messages::VIEW_APUSTATUS)));
@@ -1247,7 +1371,7 @@ PretendoWindow::AddMenu()
 	fAPUToolMenu->AddItem(new BMenuItem("View Frame Sequencer" B_UTF8_ELLIPSIS, new BMessage(messages::VIEW_APU_FRAMESEQ)));
 	fToolMenu->AddSeparatorItem();
 	fToolMenu->AddItem(new BMenuItem("Mapper Explorer" B_UTF8_ELLIPSIS, new BMessage(messages::VIEW_MAPPER_EXPLORER)));
-	
+
 	// menu icon
 	fMenuBarIcon = new MenuBarIcon(fMenuBar);
 	fMenuBar->AddChild(fMenuBarIcon);
@@ -1272,7 +1396,7 @@ void
 PretendoWindow::OnLoadROM (BMessage *message)
 {
 	BString path;
-	
+
 	if (message->FindString("rom_path", &path) != B_OK) {
 		return;
 	}
@@ -1287,6 +1411,11 @@ PretendoWindow::OnLoadROM (BMessage *message)
 // Stops emulation, clears debugger/input/audio state, unloads the current ROM,
 // clears the cached video frame, and refreshes debugger windows so no stale ROM
 // state remains visible.
+//
+// CPU memory inspection state is cleared after cartridge unload so hovered
+// and locked addresses, together with automatic instruction following, do not
+// carry over into a subsequently loaded ROM.  The memory viewer's base
+// address and window layout are preserved.
 //
 // Parameters:
 //   None.
@@ -1315,7 +1444,23 @@ PretendoWindow::OnFreeROM()
 
 	nes::cart.unload();
 
-		/*
+	/*
+	 * Clear ROM-specific CPU memory inspection state while
+	 * preserving the current memory-view position.
+	 */
+	if (fCPUMemoryWindow != nullptr) {
+		if (fCPUMemoryWindow->Lock()) {
+			CPUMemoryView *view = fCPUMemoryWindow->View();
+
+			if (view) {
+				view->Clear();
+			}
+
+			fCPUMemoryWindow->Unlock();
+		}
+	}
+
+	/*
 	 * The cartridge is now gone, so remove any mapper-dependent
 	 * expansion-audio tabs from the APU debugger windows.
 	 */
@@ -1370,7 +1515,7 @@ PretendoWindow::ForceFullRedraw()
 		return;
 	}
 
-	BView* root = ChildAt(0);
+	BView *root = ChildAt(0);
 
 	if (root) {
 		root->SetHighColor(216, 216, 216);
@@ -1417,11 +1562,11 @@ PretendoWindow::ForceFullBitmapRedraw()
 // -----------------------------------------------------------------------------
 // PretendoWindow::ConfigureWindowedBitmap
 //
-// Creates a windowed B_CMAP8 bitmap at the requested NES display scale.
+// Creates a windowed RGB32 bitmap at the requested NES display scale.
 //
 // The 1x bitmap is 256x240 and the 2x bitmap is 512x480. The NES back
-// buffer remains at its native resolution; scaling is performed later by
-// the windowed MMX blitter.
+// buffer remains at its native resolution; scaling is performed later
+// by the windowed RGB32 blitter.
 //
 // Bitmap replacement is synchronized with the emulator thread. When
 // emulation is paused or stopped, the existing pause/stop mechanism
@@ -1433,36 +1578,30 @@ PretendoWindow::ForceFullBitmapRedraw()
 // Returns:
 //   true if the bitmap is configured successfully.
 // -----------------------------------------------------------------------------
+
 bool
-PretendoWindow::ConfigureWindowedBitmap(bool doubled)
+PretendoWindow::ConfigureWindowedBitmap (bool doubled)
 {
 	const int32 scale = doubled ? 2 : 1;
 	const int32 width = screen_size::WIDTH * scale;
 	const int32 height = screen_size::HEIGHT * scale;
 
-	// Avoid recreating a bitmap that already has the correct dimensions.
-	if (fBitmap != nullptr && fBitmap->IsValid() &&
-		fBitmap->Bounds().IntegerWidth() + 1 == width &&
-		fBitmap->Bounds().IntegerHeight() + 1 == height) {
+	// Avoid recreating a bitmap with the correct size and format.
+	if (fBitmap != nullptr && fBitmap->IsValid() && fBitmap->ColorSpace() == B_RGB32 &&
+		fBitmap->Bounds().IntegerWidth() + 1 == width && fBitmap->Bounds().IntegerHeight() + 1 == height) {
 		fDoubled = doubled;
 		return true;
 	}
 
-	/*
-	 * Allocate the replacement before disturbing the current bitmap.
-	 */
-	BBitmap *replacement = new BBitmap(BRect(0, 0, width - 1, height - 1),
-									   B_CMAP8, false, true);
+	// Allocate the replacement before disturbing the current bitmap.
+	BBitmap *replacement = new BBitmap(BRect(0, 0, width - 1, height - 1), B_RGB32, false, true);
 
 	if (replacement == nullptr || !replacement->IsValid()) {
 		delete replacement;
 		return false;
 	}
 
-	/*
-	 * The emulator mutex is already held while stopped or paused.
-	 * Acquire it here only when the worker is actively running.
-	 */
+	// The emulator mutex is already held while stopped or paused.
 	const bool needLock = fRunning && !fPaused;
 
 	if (needLock && !LockMutex(B_INFINITE_TIMEOUT)) {
@@ -1470,10 +1609,7 @@ PretendoWindow::ConfigureWindowedBitmap(bool doubled)
 		return false;
 	}
 
-	/*
-	 * Remove the view's references to the previous bitmap before
-	 * releasing its storage.
-	 */
+	// Remove the view's references to the previous bitmap.
 	if (fView != nullptr) {
 		fView->SetDisplayBitmap(nullptr);
 		fView->ClearLastFrame();
@@ -1482,41 +1618,24 @@ PretendoWindow::ConfigureWindowedBitmap(bool doubled)
 	BBitmap *previous = fBitmap;
 
 	fBitmap = replacement;
-	fBitmapBits = reinterpret_cast<uint8*>(fBitmap->Bits());
+	fBitmapBits = reinterpret_cast<uint8 *>(fBitmap->Bits());
 	fDoubled = doubled;
 
 	memset(fBitmapBits, 0, fBitmap->BitsLength());
 
-	/*
-	 * The windowed renderer still produces native-resolution
-	 * 8-bit pixels in the back buffer.
-	 */
+	// Configure RGB32 windowed scanline rendering.
 	if (fFramework == video_framework::BITMAP) {
-		SetFrontBuffer(fBitmapBits, B_CMAP8, 1, fBitmap->BytesPerRow());
+		SetFrontBuffer(fBitmapBits, B_RGB32, 4, fBitmap->BytesPerRow());
 	}
 
-	/*
- 	 * The new bitmap has no valid frame contents.
- 	 * Force a complete redraw using the existing NES back buffer.
- 	 */
+	// The replacement bitmap has no valid frame contents.
 	ForceFullBitmapRedraw();
 
 	if (fView != nullptr) {
 		fView->SetDisplayBitmap(fBitmap);
 	}
 
-	/*
- 	 * When emulation is paused, the worker thread will not produce
- 	 * another frame. Rebuild the display bitmap immediately from
- 	 * the last completed NES frame.
-	 *
-	 * DrawBitmap() uses the current 1x or 2x MMX path and posts
-	 * DRAW_BITMAP, allowing PretendoView to capture the new bitmap
-	 * at its correct resolution.
- 	 *
- 	 * During normal emulation, the next completed frame handles
- 	 * this automatically.
- 	 */
+	// Preserve immediate redraw behavior while paused.
 	if (fPaused && fFramework == video_framework::BITMAP) {
 		DrawBitmap();
 	} else if (fView != nullptr) {
@@ -1551,8 +1670,9 @@ PretendoWindow::OnROMInfo()
 {
 	if (fROMInfoWindow) {
 		if (fROMInfoWindow->Lock()) {
-			if (fROMInfoWindow->IsHidden())
+			if (fROMInfoWindow->IsHidden()) {
 				fROMInfoWindow->Show();
+			}
 
 			fROMInfoWindow->Activate(true);
 			fROMInfoWindow->Unlock();
@@ -1580,7 +1700,7 @@ PretendoWindow::OnROMInfo()
 // -----------------------------------------------------------------------------
 void
 PretendoWindow::OnQuit()
-{	
+{
 	// seeya!
 	be_app->PostMessage(B_QUIT_REQUESTED);
 }
@@ -1589,9 +1709,11 @@ PretendoWindow::OnQuit()
 // -----------------------------------------------------------------------------
 // PretendoWindow::OnRun
 //
-// Starts or resumes emulation when a ROM is loaded.  On first run this performs
-// a hard reset, unlocks the emulator mutex, starts audio, and enables fullscreen
-// mode.
+// Starts or resumes normal emulator execution.
+//
+// A stopped emulator is initialized for normal execution. A debugger-
+// controlled suspension is released through DebugResumeExecution(),
+// while a normal pause is released through OnPause().
 //
 // Parameters:
 //   None.
@@ -1601,17 +1723,22 @@ PretendoWindow::OnQuit()
 // -----------------------------------------------------------------------------
 void
 PretendoWindow::OnRun()
-{	
-	if (! fRunning) {
-		// make sure we have a cart loaded
-		if (nes::cart.mapper()) {
-			reset(nes::reset_type::hard);
-			fMutex->Unlock(); // unlock the mutual exclusion
-			fRunning = true;  // signal the thread that we're running
-			fAudioStream->Start();
-			fVideoMenu->ItemAt(video_framework::FULLSCREEN)->SetEnabled(true); // we can now go fullscreen
-		}
-	} else if (fPaused) {
+{
+	if (!nes::cart.mapper()) {
+		return;
+	}
+
+	if (!fRunning) {
+		StartEmulatorForRunning();
+		return;
+	}
+
+	if (fDebuggerPausedEmulation || nes::ppu::system_paused) {
+		DebugResumeExecution();
+		return;
+	}
+
+	if (fPaused) {
 		OnPause();
 	}
 }
@@ -1620,8 +1747,15 @@ PretendoWindow::OnRun()
 // -----------------------------------------------------------------------------
 // PretendoWindow::OnStop
 //
-// Stops emulation, reacquires the emulator mutex when needed, stops audio,
-// clears the active video target, and disables fullscreen mode.
+// Stops emulation and retains the emulator mutex until execution is
+// restarted.
+//
+// Stops audio playback, clears the active video target, and synchronizes
+// fullscreen menu availability with the stopped execution state.
+//
+// Both normal pause and debugger-controlled suspension are cleared.
+// The CPU disassembly view is reset to the cartridge's RESET vector
+// target, discarding any frozen snapshot or manual navigation state.
 //
 // Parameters:
 //   None.
@@ -1632,36 +1766,50 @@ PretendoWindow::OnRun()
 void
 PretendoWindow::OnStop()
 {
-    if (fRunning) {
-        fRunning = false;
+	if (fRunning) {
+		fRunning = false;
 
-        if (!fPaused) {
-            if (fMutex->Lock(B_INFINITE_TIMEOUT)) {
-                fAudioStream->Stop();
-            }
-        }
+		if (!fPaused) {
+			if (!fMutex->Lock(B_INFINITE_TIMEOUT)) {
+				fRunning = true;
+				return;
+			}
+		}
 
-        if (fFramework == video_framework::OVERLAY) {
-            ClearBitmap(true);
-        } else {
-            ClearBitmap(false);
-            fView->SetViewColor(0, 0, 0);
-        }
+		fAudioStream->Stop();
 
-        /*
-         * PretendoView keeps a private copy of the last completed frame.
-         * Clear that copy as well, otherwise an invalidate simply redraws
-         * the stale game frame after the front bitmap has been cleared.
-         */
-        ClearVideoView();
+		if (fFramework == video_framework::OVERLAY) {
+			ClearBitmap(true);
+		} else {
+			ClearBitmap(false);
+			fView->SetViewColor(0, 0, 0);
+		}
 
-        fVideoMenu->ItemAt(video_framework::FULLSCREEN)->SetEnabled(false);
-    }
+		/*
+		 * PretendoView keeps a private copy of the last completed frame.
+		 * Clear that copy as well, otherwise an invalidate simply redraws
+		 * the stale game frame after the front bitmap has been cleared.
+		 */
+		ClearVideoView();
+	}
 
-    fPaused = false;
-    fEmuMenu->ItemAt(1)->SetMarked(false);
+	/*
+	 * Clear both normal pause and debugger-controlled suspension.
+	 * The emulator mutex remains retained while execution is stopped.
+	 */
+	fPaused = false;
+	fDebuggerPausedEmulation = false;
+	nes::ppu::system_paused = false;
+
+	fEmuMenu->ItemAt(1)->SetMarked(false);
+
+	UpdateFullscreenMenuAvailability();
+
+	/*
+	 * Restore the disassembly view to the initial RESET vector context.
+	 */
+	ResetCPUDisasmWindow(fCPUDisasmWindow);
 }
-
 
 
 // -----------------------------------------------------------------------------
@@ -1670,13 +1818,11 @@ PretendoWindow::OnStop()
 // Toggles emulator pause state by acquiring or releasing the emulator mutex
 // and stopping or restarting host audio playback.
 //
-// Fullscreen entry is disabled while emulation is paused because fullscreen
-// initialization requires the emulator mutex, which remains held throughout
-// the paused state.
+// Fullscreen menu availability is synchronized after the pause-state
+// transition using the unified emulator execution-state policy.
 //
-// Fullscreen entry is re-enabled when emulation resumes. This prevents
-// deadlocks and incomplete fullscreen transitions without modifying the
-// existing emulator synchronization model.
+// Fullscreen entry remains prohibited during normal Pause and
+// debugger-controlled suspension.
 //
 // Parameters:
 //   None.
@@ -1701,12 +1847,6 @@ PretendoWindow::OnPause()
 
 		fEmuMenu->ItemAt(1)->SetMarked(false);
 		fAudioStream->Start();
-
-		/*
-		 * Fullscreen entry is safe again once the emulator
-		 * mutex has been released.
-		 */
-		fVideoMenu->ItemAt(video_framework::FULLSCREEN)->SetEnabled(true);
 	} else {
 		/*
 		 * Pause emulation.
@@ -1722,25 +1862,27 @@ PretendoWindow::OnPause()
 
 		fEmuMenu->ItemAt(1)->SetMarked(true);
 		fAudioStream->Stop();
-
-		/*
-		 * Disable fullscreen entry while paused.
-		 */
-		if (fFramework != video_framework::FULLSCREEN) {
-			fVideoMenu->ItemAt(video_framework::FULLSCREEN)->SetEnabled(false);
-		}
 	}
+
+	UpdateFullscreenMenuAvailability();
 }
 
 
 // -----------------------------------------------------------------------------
 // PretendoWindow::OnSoftReset
 //
-// Performs a soft reset while the emulator is actively running.
+// Performs a soft reset while the emulator is running or paused.
 //
-// A stopped emulator may already have the worker mutex held as part of the
-// stop/run synchronization scheme, so reset must not wait for that mutex while
-// fRunning is false.
+// During a normal pause, the emulator mutex is already held by the
+// main window. Perform the reset without reacquiring the mutex,
+// then resume normal execution.
+//
+// During debugger-induced suspension, acquire the emulator mutex,
+// perform the reset, and release the mutex before invoking the
+// debugger resume mechanism.
+//
+// Configured breakpoints and watchpoints are preserved. Any subsequent
+// qualifying breakpoint condition may suspend execution again.
 //
 // Parameters:
 //   None.
@@ -1755,10 +1897,26 @@ PretendoWindow::OnSoftReset()
 		return;
 	}
 
-	if (LockMutex(B_INFINITE_TIMEOUT)) {
-		reset(nes::reset_type::soft);
-		ClearAudioStaging();
+	const bool needLock = !fPaused;
+
+	if (needLock && !LockMutex(B_INFINITE_TIMEOUT)) {
+		return;
+	}
+
+	const bool resumeDebuggerAfterReset = fDebuggerPausedEmulation || nes::ppu::system_paused;
+	const bool resumeNormalAfterReset = fPaused && !resumeDebuggerAfterReset;
+
+	reset(nes::reset_type::soft);
+	ClearAudioStaging();
+
+	if (needLock) {
 		UnlockMutex();
+	}
+
+	if (resumeDebuggerAfterReset) {
+		DebugResumeExecution();
+	} else if (resumeNormalAfterReset) {
+		OnPause();
 	}
 }
 
@@ -1766,11 +1924,20 @@ PretendoWindow::OnSoftReset()
 // -----------------------------------------------------------------------------
 // PretendoWindow::OnHardReset
 //
-// Performs a hard reset while the emulator is actively running.
+// Performs a hard reset while the emulator is running or paused.
 //
-// A stopped emulator may already have the worker mutex held as part of the
-// stop/run synchronization scheme, so reset must not wait for that mutex while
-// fRunning is false.
+// During a normal pause, the emulator mutex is already held by the
+// main window. Perform the reset without reacquiring the mutex,
+// then resume normal execution.
+//
+// During debugger-induced suspension, acquire the emulator mutex,
+// perform the reset, and release the mutex before invoking the
+// debugger resume mechanism.
+//
+// Configured breakpoints and watchpoints are preserved. Any subsequent
+// qualifying breakpoint condition may suspend execution again.
+//
+// Reset requests are ignored while the emulator is stopped.
 //
 // Parameters:
 //   None.
@@ -1785,10 +1952,26 @@ PretendoWindow::OnHardReset()
 		return;
 	}
 
-	if (LockMutex(B_INFINITE_TIMEOUT)) {
-		reset(nes::reset_type::hard);
-		ClearAudioStaging();
+	const bool needLock = !fPaused;
+
+	if (needLock && !LockMutex(B_INFINITE_TIMEOUT)) {
+		return;
+	}
+
+	const bool resumeDebuggerAfterReset = fDebuggerPausedEmulation || nes::ppu::system_paused;
+	const bool resumeNormalAfterReset = fPaused && !resumeDebuggerAfterReset;
+
+	reset(nes::reset_type::hard);
+	ClearAudioStaging();
+
+	if (needLock) {
 		UnlockMutex();
+	}
+
+	if (resumeDebuggerAfterReset) {
+		DebugResumeExecution();
+	} else if (resumeNormalAfterReset) {
+		OnPause();
 	}
 }
 
@@ -1878,11 +2061,12 @@ PretendoWindow::OnSetRomDirectory()
 void
 PretendoWindow::OnAdjustPalette()
 {
-	
+
 	if (fPaletteWindow) {
 		if (fPaletteWindow->Lock()) {
-			if (fPaletteWindow->IsHidden())
+			if (fPaletteWindow->IsHidden()) {
 				fPaletteWindow->Show();
+			}
 
 			fPaletteWindow->Activate(true);
 			fPaletteWindow->Unlock();
@@ -1914,8 +2098,9 @@ PretendoWindow::OnViewPatternTable1()
 {
 	if (fPatternTable1Window) {
 		if (fPatternTable1Window->Lock()) {
-			if (fPatternTable1Window->IsHidden())
+			if (fPatternTable1Window->IsHidden()) {
 				fPatternTable1Window->Show();
+			}
 
 			fPatternTable1Window->Activate(true);
 			fPatternTable1Window->Unlock();
@@ -1949,8 +2134,9 @@ PretendoWindow::OnViewPatternTable2()
 {
 	if (fPatternTable2Window) {
 		if (fPatternTable2Window->Lock()) {
-			if (fPatternTable2Window->IsHidden())
+			if (fPatternTable2Window->IsHidden()) {
 				fPatternTable2Window->Show();
+			}
 
 			fPatternTable2Window->Activate(true);
 			fPatternTable2Window->Unlock();
@@ -2000,8 +2186,8 @@ PretendoWindow::OnViewNameTable1()
 
 	BeginToolInput();
 	fNameTable1Window->Show();
-		
-	ConnectDebugViews();	
+
+	ConnectDebugViews();
 }
 
 
@@ -2038,7 +2224,7 @@ PretendoWindow::OnViewNameTable2()
 
 	BeginToolInput();
 	fNameTable2Window->Show();
-		
+
 	ConnectDebugViews();
 }
 
@@ -2071,12 +2257,12 @@ PretendoWindow::OnViewNameTable3()
 
 		return;
 	}
-	
+
 	fNameTable3Window = new NameTableWindow(this, 2, fPatternTable1Window, fPatternTable2Window);
 
 	BeginToolInput();
 	fNameTable3Window->Show();
-		
+
 	ConnectDebugViews();
 }
 
@@ -2114,7 +2300,7 @@ PretendoWindow::OnViewNameTable4()
 
 	BeginToolInput();
 	fNameTable4Window->Show();
-		
+
 	ConnectDebugViews();
 }
 
@@ -2136,7 +2322,7 @@ PretendoWindow::OnAudioSquare1()
 	bool marked = fAudioMenu->ItemAt(nes::apu::SQUARE1)->IsMarked();
 	marked = ! marked;
 	(fAudioMenu->ItemAt(nes::apu::SQUARE1))->SetMarked(marked);
-	
+
 	if (marked) {
 		nes::apu::unmute_channel(nes::apu::SQUARE1);
 	} else {
@@ -2158,11 +2344,11 @@ PretendoWindow::OnAudioSquare1()
 // -----------------------------------------------------------------------------
 void
 PretendoWindow::OnAudioSquare2()
-{	
+{
 	bool marked = fAudioMenu->ItemAt(nes::apu::SQUARE2)->IsMarked();
 	marked = ! marked;
 	(fAudioMenu->ItemAt(nes::apu::SQUARE2))->SetMarked(marked);
-	
+
 	if (marked) {
 		nes::apu::unmute_channel(nes::apu::SQUARE2);
 	} else {
@@ -2188,7 +2374,7 @@ PretendoWindow::OnAudioTriangle()
 	bool marked = fAudioMenu->ItemAt(nes::apu::TRIANGLE)->IsMarked();
 	marked = ! marked;
 	(fAudioMenu->ItemAt(nes::apu::TRIANGLE))->SetMarked(marked);
-	
+
 	if (marked) {
 		nes::apu::unmute_channel(nes::apu::TRIANGLE);
 	} else {
@@ -2214,7 +2400,7 @@ PretendoWindow::OnAudioNoise()
 	bool marked = fAudioMenu->ItemAt(nes::apu::NOISE)->IsMarked();
 	marked = ! marked;
 	(fAudioMenu->ItemAt(nes::apu::NOISE))->SetMarked(marked);
-	
+
 	if (marked) {
 		nes::apu::unmute_channel(nes::apu::NOISE);
 	} else {
@@ -2222,7 +2408,7 @@ PretendoWindow::OnAudioNoise()
 	}
 }
 
-	
+
 // -----------------------------------------------------------------------------
 // PretendoWindow::OnAudioDMC
 //
@@ -2234,13 +2420,13 @@ PretendoWindow::OnAudioNoise()
 // Returns:
 //   Nothing.
 // -----------------------------------------------------------------------------
-void 
+void
 PretendoWindow::OnAudioDMC()
 {
 	bool marked = fAudioMenu->ItemAt(nes::apu::DPCM)->IsMarked();
 	marked = ! marked;
 	(fAudioMenu->ItemAt(nes::apu::DPCM))->SetMarked(marked);
-	
+
 	if (marked) {
 		nes::apu::unmute_channel(nes::apu::DPCM);
 	} else {
@@ -2374,11 +2560,11 @@ void
 PretendoWindow::OnReceiveRomDirectory (BMessage *message)
 {
 	entry_ref ref;
-		
+
 	if (message->FindRef("refs", 0, &ref) == B_OK) {
 		BEntry entry;
 		BPath path;
-		
+
 		entry.SetTo(&ref, true);
 		entry.GetPath(&path);
 		fROMDirectory = path.Path();
@@ -2603,9 +2789,13 @@ PretendoWindow::OnViewCPUStatusWindow()
 // -----------------------------------------------------------------------------
 // PretendoWindow::OnViewCPUDisasmWindow
 //
-// Opens the CPU disassembly window or brings the existing one forward.  New
-// interactive tool windows claim tool-input ownership so fullscreen global input
-// polling is disabled while the window is open.
+// Opens the CPU Disassembly debugger window or brings the existing window
+// to the foreground if it is already open.
+//
+// A newly created window claims tool-input ownership while it remains open.
+//
+// Updates global CPU debugger activation after opening or activating
+// the window.
 //
 // Parameters:
 //   None.
@@ -2626,12 +2816,15 @@ PretendoWindow::OnViewCPUDisasmWindow()
 			fCPUDisasmWindow->Unlock();
 		}
 
+		UpdateDebuggerActivation();
 		return;
 	}
 
 	fCPUDisasmWindow = new CPUDisasmWindow(this);
 	BeginToolInput();
 	fCPUDisasmWindow->Show();
+
+	UpdateDebuggerActivation();
 }
 
 
@@ -2711,6 +2904,11 @@ PretendoWindow::OnViewCPUTraceWindow()
 // Opens the Stack debugger window or brings the existing window to the
 // foreground if it is already open.
 //
+// A newly created window claims tool-input ownership while it remains open.
+//
+// Updates global CPU debugger activation so configured stack BreakPoints
+// can suspend emulation while the debugger is available.
+//
 // Parameters:
 //   None.
 //
@@ -2730,6 +2928,7 @@ PretendoWindow::OnViewStackWindow()
 			fStackWindow->Unlock();
 		}
 
+		UpdateDebuggerActivation();
 		return;
 	}
 
@@ -2738,6 +2937,8 @@ PretendoWindow::OnViewStackWindow()
 	BeginToolInput();
 
 	fStackWindow->Show();
+
+	UpdateDebuggerActivation();
 }
 
 
@@ -2780,8 +2981,13 @@ PretendoWindow::OnViewZeroPageWindow()
 // -----------------------------------------------------------------------------
 // PretendoWindow::OnViewBreakPointWindow
 //
-// Opens the BreakPoint Manager window or brings the existing window to the
-// foreground if it is already open.
+// Opens the BreakPoint Manager window or brings the existing window to
+// the foreground if it is already open.
+//
+// A newly created window claims tool-input ownership while it remains open.
+//
+// Updates global CPU debugger activation so configured BreakPoints and
+// watchpoints can suspend emulation while the debugger is available.
 //
 // Parameters:
 //   None.
@@ -2802,12 +3008,15 @@ PretendoWindow::OnViewBreakPointWindow()
 			fBreakPointWindow->Unlock();
 		}
 
+		UpdateDebuggerActivation();
 		return;
 	}
 
 	fBreakPointWindow = new BreakPointWindow(this);
 	BeginToolInput();
 	fBreakPointWindow->Show();
+
+	UpdateDebuggerActivation();
 }
 
 
@@ -3121,6 +3330,7 @@ PretendoWindow::PatternTable2WindowClosed()
 	ConnectDebugViews();
 }
 
+
 // -----------------------------------------------------------------------------
 // PretendoWindow::NameTableWindowClosed
 //
@@ -3285,56 +3495,6 @@ PretendoWindow::CPUStatusWindowClosed()
 
 
 // -----------------------------------------------------------------------------
-// PretendoWindow::CPUDisasmWindowClosed
-//
-// Handles the CPU disassembly window closing.
-//
-// Execute BreakPoints and any latched BreakPoint-hit state are cleared so a
-// debugger condition owned by the disassembly window cannot remain active after
-// the window is gone.
-//
-// If the CPU debugger itself placed the emulator into debugger-paused state,
-// closing the window resumes normal execution.  A normal user-requested emulator
-// Pause is not disturbed.
-//
-// Parameters:
-//   None.
-//
-// Returns:
-//   Nothing.
-// -----------------------------------------------------------------------------
-void
-PretendoWindow::CPUDisasmWindowClosed()
-{
-	fCPUDisasmWindow = nullptr;
-
-	EndToolInput();
-
-	nes::cpu::debug_clear_execute_breakpoints();
-	nes::cpu::debug_clear_breakpoint_hit();
-
-	/*
-	 * Only resume a pause owned by the debugger.
-	 *
-	 * Do not use fPaused by itself here: fPaused is also used by the normal
-	 * Emulator -> Pause command, and closing a debugger must not override a
-	 * pause explicitly requested by the user.
-	 */
-	if (!fDebuggerPausedEmulation) {
-		return;
-	}
-
-	if (!fRunning) {
-		fDebuggerPausedEmulation = false;
-		nes::ppu::system_paused = false;
-		return;
-	}
-
-	DebugResumeExecution();
-}
-
-
-// -----------------------------------------------------------------------------
 // PretendoWindow::CPUMemoryWindowClosed
 //
 // Releases tool-input ownership for the CPU Memory window and clears the stored
@@ -3376,7 +3536,14 @@ PretendoWindow::CPUTraceWindowClosed()
 // -----------------------------------------------------------------------------
 // PretendoWindow::StackWindowClosed
 //
-// Clears the Stack debugger window pointer after the window closes.
+// Clears the stored Stack debugger window pointer and releases its
+// tool-input ownership.
+//
+// Updates global CPU debugger activation after the window closes.
+// If no execution-related debugger windows remain available, debugger
+// stops are suppressed and any debugger-controlled suspension is released.
+//
+// Normal emulator pause and stopped emulation are preserved.
 //
 // Parameters:
 //   None.
@@ -3387,8 +3554,10 @@ PretendoWindow::CPUTraceWindowClosed()
 void
 PretendoWindow::StackWindowClosed()
 {
-	EndToolInput();
 	fStackWindow = nullptr;
+	EndToolInput();
+
+	UpdateDebuggerActivation();
 }
 
 
@@ -3414,17 +3583,17 @@ PretendoWindow::ZeroPageWindowClosed()
 // -----------------------------------------------------------------------------
 // PretendoWindow::BreakPointWindowClosed
 //
-// Clears the main-window pointer to the BreakPoint Manager after that debugger
-// window has been closed.
+// Clears the stored BreakPoint Manager window pointer and releases its
+// tool-input ownership.
 //
-// BreakPointWindow is owned by the application windowing system once created.
-// When the user closes it, the BreakPointWindow object is destroyed.  This
-// callback prevents PretendoWindow from retaining a stale pointer to that
-// destroyed window.
+// Updates global CPU debugger activation after the window closes.
+// If no execution-related debugger windows remain available, debugger
+// stops are suppressed and any debugger-controlled suspension is released.
 //
-// Without this reset, a later attempt to reopen the BreakPoint Manager could
-// try to call methods such as Lock(), Show(), or Activate() through an invalid
-// pointer.
+// Configured BreakPoints, watchpoints, and accumulated hit counters
+// are preserved.
+//
+// Normal emulator pause and stopped emulation are preserved.
 //
 // Parameters:
 //   None.
@@ -3435,8 +3604,10 @@ PretendoWindow::ZeroPageWindowClosed()
 void
 PretendoWindow::BreakPointWindowClosed()
 {
-	EndToolInput();
 	fBreakPointWindow = nullptr;
+	EndToolInput();
+
+	UpdateDebuggerActivation();
 }
 
 
@@ -3562,95 +3733,59 @@ PretendoWindow::MapperExplorerWindowClosed()
 
 
 
-// -----------------------------------------------------------------------------
-// PretendoWindow::RenderLine8
-//
-// Converts one NES RGB scanline into an 8-bit color-map destination buffer using
-// the active mapped palette.
-//
-// Parameters:
-//   dest   - Destination scanline buffer.
-//   source - Source NES color-index scanline.
-//
-// Returns:
-//   Nothing.
-// -----------------------------------------------------------------------------
 void
-PretendoWindow::RenderLine8 (uint8 *dest, const uint32_t *source)
+PretendoWindow::RenderLine8 (uint8 *dest, const uint32 *source)
 {
-	// render to 8-bit buffer
-	int32 intensity = 0;
-	int32 width = screen_size::WIDTH / 4;
-	uint8 *palette = reinterpret_cast<uint8 *>(fMappedPalette[intensity]);
-	
-	while (width--) {
-		*(uint8 *)(dest+0) = palette[*source++ & 0x3f];
-		*(uint8 *)(dest+1) = palette[*source++ & 0x3f];
-		*(uint8 *)(dest+2) = palette[*source++ & 0x3f];
-		*(uint8 *)(dest+3) = palette[*source++ & 0x3f];
-		dest += 4 * sizeof(uint8);
-	}	
+	// Convert one NES scanline to 8-bit indexed color.
+	//
+	// Bits 0-5 contain the NES color index.
+	// Bits 6-8 contain the color-emphasis state.
+
+	for (int32 x = 0; x < screen_size::WIDTH; ++x) {
+		const uint32 pixel = source[x];
+		const uint32 color = pixel & 0x3f;
+		const uint32 intensity = (pixel >> 6) & 0x07;
+		const uint8 *palette = reinterpret_cast<const uint8 *>(fMappedPalette[intensity]);
+
+		dest[x] = palette[color];
+	}
 }
 
 
-// -----------------------------------------------------------------------------
-// PretendoWindow::RenderLine16
-//
-// Converts one NES RGB scanline into a 16-bit destination buffer using the
-// active mapped palette.
-//
-// Parameters:
-//   dest   - Destination scanline buffer.
-//   source - Source NES color-index scanline.
-//
-// Returns:
-//   Nothing.
-// -----------------------------------------------------------------------------
 void
-PretendoWindow::RenderLine16 (uint8 *dest, const uint32_t *source)
+PretendoWindow::RenderLine16 (uint8 *dest, const uint32 *source)
 {
-	// render to 16-bit buffer
-	int32 intensity = 0;
-	int32 width = screen_size::WIDTH / 4;
-	uint16 *palette = reinterpret_cast<uint16 *>(fMappedPalette[intensity]);
+	// Convert one NES scanline to RGB565.
+	// Select the emphasis palette independently for each pixel.
 
-	while (width--) {
-		*(uint16 *)(dest+0) = palette[*source++ & 0x3f];
-		*(uint16 *)(dest+2) = palette[*source++ & 0x3f];
-		*(uint16 *)(dest+4) = palette[*source++ & 0x3f];
-		*(uint16 *)(dest+6) = palette[*source++ & 0x3f];
-		dest += 4 * sizeof(uint16);
-	}	
+	uint16 *output = reinterpret_cast<uint16 *>(dest);
+
+	for (int32 x = 0; x < screen_size::WIDTH; ++x) {
+		const uint32 pixel = source[x];
+		const uint32 color = pixel & 0x3f;
+		const uint32 intensity = (pixel >> 6) & 0x07;
+		const uint16 *palette = reinterpret_cast<const uint16 *>(fMappedPalette[intensity]);
+
+		output[x] = palette[color];
+	}
 }
 
 
-// -----------------------------------------------------------------------------
-// PretendoWindow::RenderLine32
-//
-// Converts one NES RGB scanline into a 32-bit destination buffer using the
-// active mapped palette.
-//
-// Parameters:
-//   dest   - Destination scanline buffer.
-//   source - Source NES color-index scanline.
-//
-// Returns:
-//   Nothing.
-// -----------------------------------------------------------------------------
 void
-PretendoWindow::RenderLine32 (uint8 *dest, const uint32_t *source)
+PretendoWindow::RenderLine32 (uint8 *dest, const uint32 *source)
 {
-	// render to 32-bit buffer
-	int32 intensity = 0;
-	int32 width = screen_size::WIDTH / 4;
-	uint32 const *palette = reinterpret_cast<uint32 *>(fMappedPalette[intensity]);
-	
-	while (width--) {
-		*(uint32 *)(dest+0) = palette[*source++ & 0x3f];
-		*(uint32 *)(dest+4) = palette[*source++ & 0x3f];
-		*(uint32 *)(dest+8) = palette[*source++ & 0x3f];
-		*(uint32 *)(dest+12) = palette[*source++ & 0x3f];
-		dest += 4 * sizeof(uint32);
+	// Convert one NES scanline to RGB32.
+	// Select the emphasis palette independently for each pixel.
+
+	uint32 *output = reinterpret_cast<uint32 *>(dest);
+
+	for (int32 x = 0; x < screen_size::WIDTH; ++x) {
+		const uint32 pixel = source[x];
+		const uint32 color = pixel & 0x3f;
+		const uint32 intensity = (pixel >> 6) & 0x07;
+		const uint32 *palette = reinterpret_cast<const uint32 *>(fMappedPalette[intensity]);
+
+		output[x] = palette[color];
 	}
 }
 
@@ -3672,14 +3807,14 @@ PretendoWindow::ClearDirty()
 {
 	// clear dirty buffer
 	uint32 *start = reinterpret_cast<uint32 *>(fDirtyBuffer.bits);
-	uint32 *end = reinterpret_cast<uint32 *>(fDirtyBuffer.bits) + 
-		(screen_size::WIDTH*2) * (screen_size::HEIGHT*2);
-	
+	uint32 *end = reinterpret_cast<uint32 *>(fDirtyBuffer.bits) +
+				  (screen_size::WIDTH*2) * (screen_size::HEIGHT*2);
+
 	if (fClear > 0) {
 		while (start < end) {
 			*start++ ^= 0xffffffff;
 		}
-		
+
 		fClear--;
 	}
 }
@@ -3697,7 +3832,7 @@ PretendoWindow::ClearDirty()
 // Returns:
 //   Nothing.
 // -----------------------------------------------------------------------------
-void 
+void
 PretendoWindow::ClearBitmap (bool overlay)
 {
 	// clear any bitmaps used for rendering
@@ -3707,7 +3842,7 @@ PretendoWindow::ClearBitmap (bool overlay)
 			for (int32 row = 0; row < fOverlayBitmap->BytesPerRow(); row += 2) {
 				*(uint16 *)(bits+row) = (128 << 8) | (16 >> 0);
 			}
-		
+
 			bits += fOverlayBitmap->BytesPerRow();
 		}
 	} else {
@@ -3729,35 +3864,37 @@ PretendoWindow::ClearBitmap (bool overlay)
 // Returns:
 //   Nothing.
 // -----------------------------------------------------------------------------
-void 
+void
 PretendoWindow::SetRenderer (color_space cs)
-{	
-	// choose a renderer based on incoming color_space
-	switch (cs) {
-		default:
-		case B_CMAP8:
-			for (int32 i = 0; i < 8; i++) {
-				fMappedPalette[i] = reinterpret_cast<uint8 *>(&fPalette8[i]);
-			}
+{
+	// Select the scanline renderer and mapped palette tables
+	// for the active framebuffer color space.
 
-			LineRenderer = &PretendoWindow::RenderLine8;
-			break;
-			
-		case B_RGB16:
-			for (int32 i = 0; i < 8; i++) {
-				fMappedPalette[i] = reinterpret_cast<uint8 *>(&fPalette16[i]);
-			}
-			
-			LineRenderer = &PretendoWindow::RenderLine16;
-			break;
-			
-		case B_RGB32:
-			for (int32 i = 0; i < 8; i++) {
-				fMappedPalette[i] = reinterpret_cast<uint8 *>(&fPalette32[i]);
-			}
-			
-			LineRenderer = &PretendoWindow::RenderLine32;
-			break;
+	switch (cs) {
+	default:
+	case B_CMAP8:
+		for (int32 i = 0; i < 8; ++i) {
+			fMappedPalette[i] = reinterpret_cast<uint8 *>(&fPalette8[i]);
+		}
+
+		LineRenderer = &PretendoWindow::RenderLine8;
+		break;
+
+	case B_RGB16:
+		for (int32 i = 0; i < 8; ++i) {
+			fMappedPalette[i] = reinterpret_cast<uint8 *>(&fPalette16[i]);
+		}
+
+		LineRenderer = &PretendoWindow::RenderLine16;
+		break;
+
+	case B_RGB32:
+		for (int32 i = 0; i < 8; ++i) {
+			fMappedPalette[i] = reinterpret_cast<uint8 *>(&fPalette32[i]);
+		}
+
+		LineRenderer = &PretendoWindow::RenderLine32;
+		break;
 	}
 }
 
@@ -3765,13 +3902,20 @@ PretendoWindow::SetRenderer (color_space cs)
 // -----------------------------------------------------------------------------
 // PretendoWindow::SetFrontBuffer
 //
-// Configures the active video front buffer, prepares fullscreen/windowed buffer
-// layout, and selects the appropriate scanline renderer.
+// Configures the active video front buffer, prepares fullscreen/windowed
+// buffer layout, and selects the appropriate scanline renderer.
+//
+// Recalculate the NES back-buffer scanline offsets whenever the
+// active pixel format changes. This prevents stale RGB32 offsets
+// when switching between windowed and fullscreen rendering.
+//
+// This supports switching between RGB32 windowed rendering and
+// indexed-color fullscreen rendering without retaining stale offsets.
 //
 // Parameters:
 //   bits        - Front-buffer base pointer.
 //   cs          - Front-buffer color space.
-//   pixel_width - Number of destination bytes per NES pixel in the back buffer.
+//   pixel_width - Number of bytes per NES pixel in the back buffer.
 //   row_bytes   - Number of bytes per front-buffer row.
 //
 // Returns:
@@ -3780,25 +3924,36 @@ PretendoWindow::SetRenderer (color_space cs)
 void
 PretendoWindow::SetFrontBuffer (uint8 *bits, color_space cs, int32 pixel_width, int32 row_bytes)
 {
-	// setup the front buffer
 	fFrontBuffer.bits = bits;
 	fFrontBuffer.pixel_format = cs;
 	fFrontBuffer.pixel_width = pixel_width;
 	fFrontBuffer.row_bytes = row_bytes;
-	
-	// prepare WindowScreen if necessary
-	if (fFramework == video_framework::FULLSCREEN) {
-		memset(fFrontBuffer.bits, 0x0, 480 * fFrontBuffer.row_bytes);
-		memset(fDirtyBuffer.bits, 0xff, 480 * fFrontBuffer.row_bytes);
-		fFrontBuffer.bits += (640 - screen_size::WIDTH*2) / 2;
-	} else {
-		// setup windowed buffer
-		for (int32 y = 0; y < screen_size::HEIGHT; y++) {
-			fLineOffsets[y] = fBackBuffer.bits + y * screen_size::WIDTH * pixel_width;
-		}
+
+	// ---------------------------------------------------------------------
+	// Always recalculate the NES back-buffer scanline offsets.
+	//
+	// Windowed RGB32 uses four bytes per pixel.
+	// Fullscreen B_CMAP8 uses one byte per pixel.
+	//
+	// This prevents stale RGB32 offsets from being retained when
+	// switching into fullscreen mode.
+	// ---------------------------------------------------------------------
+
+	for (int32 y = 0; y < screen_size::HEIGHT; ++y) {
+		fLineOffsets[y] = fBackBuffer.bits + y * screen_size::WIDTH * pixel_width;
 	}
-	
-	// choose appropriate line renderer
+
+	// ---------------------------------------------------------------------
+	// Preserve the existing fullscreen framebuffer initialization.
+	// ---------------------------------------------------------------------
+
+	if (fFramework == video_framework::FULLSCREEN) {
+		memset(fFrontBuffer.bits, 0x00, 480 * fFrontBuffer.row_bytes);
+		memset(fDirtyBuffer.bits, 0xff, 480 * fFrontBuffer.row_bytes);
+
+		fFrontBuffer.bits += (640 - screen_size::WIDTH * 2) / 2;
+	}
+
 	SetRenderer(cs);
 }
 
@@ -3838,13 +3993,20 @@ PretendoWindow::FinishExitFullScreen()
 }
 
 
-
-
 // -----------------------------------------------------------------------------
 // PretendoWindow::ChangeFramework
 //
 // Switches between video output frameworks, safely releases the previous
 // framework, and configures the requested replacement.
+//
+// Fullscreen entry is prohibited during normal emulator Pause and
+// debugger-controlled suspension.
+//
+// Debugger-stop suppression and execution-state validation are completed
+// under the emulator mutex before committing the fullscreen transition.
+//
+// If fullscreen preparation fails, the current rendering framework
+// remains unchanged.
 //
 // Fullscreen entry is asynchronous. VideoScreen::ScreenConnected() sends
 // FULLSCREEN_READY after the display framebuffer becomes available.
@@ -3863,26 +4025,36 @@ PretendoWindow::FinishExitFullScreen()
 //   Nothing.
 // -----------------------------------------------------------------------------
 void
-PretendoWindow::ChangeFramework(video_framework fw)
+PretendoWindow::ChangeFramework (video_framework fw)
 {
 	// Reject overlapping framework transitions.
 	if (fFrameworkChanging) {
 		return;
 	}
-	
-	// Fullscreen initialization requires the emulator mutex.
-	// Do not permit entry while paused.
-	if (fw == video_framework::FULLSCREEN && fPaused) {
-		return;
-	}
-	
 
 	// Nothing to do if the requested framework is already active.
 	if (fFramework == fw) {
 		return;
 	}
 
-	const bool leavingFullScreen = fFramework == video_framework::FULLSCREEN;
+	/*
+	 * Prepare fullscreen entry before modifying the current
+	 * rendering framework.
+	 *
+	 * The preparation function validates execution state and
+	 * suppresses debugger stops under the emulator mutex.
+	 *
+	 * If preparation fails, leave the current rendering
+	 * framework and debugger suspension state unchanged.
+	 */
+	if (fw == video_framework::FULLSCREEN) {
+		if (!SuspendToolWindowsForFullScreen()) {
+			return;
+		}
+	}
+
+	const bool leavingFullScreen =
+			fFramework == video_framework::FULLSCREEN;
 
 	/*
 	 * Fullscreen teardown must be synchronized with the emulator
@@ -3905,7 +4077,7 @@ PretendoWindow::ChangeFramework(video_framework fw)
 	 * Retain the old fullscreen window until its framebuffer is
 	 * no longer referenced by the emulator.
 	 */
-	VideoScreen* oldVideoScreen = nullptr;
+	VideoScreen *oldVideoScreen = nullptr;
 
 	/*
 	 * Tear down the previous rendering framework.
@@ -3951,7 +4123,8 @@ PretendoWindow::ChangeFramework(video_framework fw)
 			break;
 
 		case video_framework::BITMAP:
-			SetFrontBuffer(fBitmapBits, B_CMAP8, 1, fBitmap->BytesPerRow());
+			SetFrontBuffer(fBitmapBits, B_RGB32, 4,
+					fBitmap->BytesPerRow());
 
 			ClearBitmap(false);
 			ClearDirty();
@@ -3963,13 +4136,16 @@ PretendoWindow::ChangeFramework(video_framework fw)
 		{
 			rgb_color key;
 
-			SetFrontBuffer(fOverlayBits, B_RGB16, 2, fOverlayBitmap->BytesPerRow());
+			SetFrontBuffer(fOverlayBits, B_RGB16, 2,
+					fOverlayBitmap->BytesPerRow());
 
 			ClearBitmap(true);
 
-			fView->SetViewOverlay(fOverlayBitmap, fOverlayBitmap->Bounds(),
-								  fView->Bounds(), &key, B_FOLLOW_ALL,
-								  B_OVERLAY_FILTER_HORIZONTAL | B_OVERLAY_FILTER_VERTICAL);
+			fView->SetViewOverlay(fOverlayBitmap,
+					fOverlayBitmap->Bounds(),
+					fView->Bounds(), &key, B_FOLLOW_ALL,
+					B_OVERLAY_FILTER_HORIZONTAL
+							| B_OVERLAY_FILTER_VERTICAL);
 
 			fView->SetViewColor(key);
 			fView->Invalidate();
@@ -3978,7 +4154,6 @@ PretendoWindow::ChangeFramework(video_framework fw)
 
 		case video_framework::FULLSCREEN:
 			ClearControllerInput();
-			SuspendToolWindowsForFullScreen();
 
 			fVideoScreen = new VideoScreen(this);
 			fVideoScreen->Show();
@@ -4024,20 +4199,16 @@ PretendoWindow::ChangeFramework(video_framework fw)
 }
 
 
-
-
 // -----------------------------------------------------------------------------
 // PretendoWindow::DrawBitmap
 //
 // Copies the completed NES frame into the windowed display bitmap.
 //
-// Native 1x mode copies the 256x240 source into a 256x240 bitmap.
-// Doubled 2x mode uses the MMX scaler to produce a 512x480 bitmap,
-// duplicating every source pixel horizontally and vertically.
+// Native 1x mode uses the MMX dirty blitter.
+// Doubled 2x mode uses the MMX pixel-doubling and dirty blitter.
 //
-// Normal rendering uses dirty-buffer comparisons to skip unchanged
-// pixel blocks. Forced redraws update the complete destination and
-// synchronize the dirty-buffer reference.
+// The windowed source and destination use RGB32 pixels.
+// The MMX size argument is a byte count, not a pixel count.
 //
 // Parameters:
 //   None.
@@ -4048,66 +4219,69 @@ PretendoWindow::ChangeFramework(video_framework fw)
 void
 PretendoWindow::DrawBitmap()
 {
-	uint8* dest = fBitmapBits;
-	uint8* source = fBackBuffer.bits;
-	uint8* dirty = fDirtyBuffer.bits;
+	if (fBitmap == nullptr || !fBitmap->IsValid() ||
+			fBitmapBits == nullptr || fBackBuffer.bits == nullptr ||
+			fDirtyBuffer.bits == nullptr) {
+		return;
+	}
 
-	const size_t size = screen_size::WIDTH;
+	const int32 pixelWidth = fPixelWidth;
+
+	// Verify that windowed rendering uses RGB32.
+	if (pixelWidth != 4 || fBitmap->ColorSpace() != B_RGB32 || fBackBuffer.row_bytes != screen_size::WIDTH * 4) {
+		fForceFullBitmapRedraw = true;
+		return;
+	}
+
+	uint8 *dest = fBitmapBits;
+	uint8 *source = fBackBuffer.bits;
+	uint8 *dirty = fDirtyBuffer.bits;
+
+	const size_t size = screen_size::WIDTH * pixelWidth;
+
 	const int32 destRowBytes = fBitmap->BytesPerRow();
 	const int32 sourceRowBytes = fBackBuffer.row_bytes;
 
 	const bool fullRedraw = fForceFullBitmapRedraw;
 	const bool doubled = fDoubled;
 
-	/*
-	 * Process every visible NES scanline.
-	 */
+	// ---------------------------------------------------------------------
+	// Process every visible NES scanline.
+	// ---------------------------------------------------------------------
+
 	for (int32 y = 0; y < screen_size::HEIGHT; ++y) {
-
 		if (doubled) {
+			// -------------------------------------------------------------
+			// Force the MMX dirty comparison to detect every source block
+			// when a complete bitmap redraw is required.
+			// -------------------------------------------------------------
 
-			/*
-			 * Force a complete redraw by making every dirty
-			 * reference byte differ from its source byte.
-			 *
-			 * This also ensures the MMX routine will update
-			 * both destination rows for every source block.
-			 */
 			if (fullRedraw) {
 				for (size_t x = 0; x < size; ++x) {
 					dirty[x] = source[x] ^ 0xff;
 				}
 			}
 
-			/*
-			 * Double each source pixel horizontally and
-			 * vertically into the 512x480 bitmap.
-			 *
-			 * The assembly routine updates the dirty buffer
-			 * whenever a source block differs.
-			 */
-			blit_2x_windowed_dirty_mmx(source, dirty, dest, size, 1, destRowBytes);
-			// Two destination rows per NES scanline.
+			// -------------------------------------------------------------
+			// Double RGB32 pixels horizontally and vertically.
+			//
+			// size       = 1024 source bytes.
+			// pixelWidth = 4 bytes per pixel.
+			// -------------------------------------------------------------
+
+			blit_2x_windowed_dirty_mmx(source, dirty, dest, size, pixelWidth, destRowBytes);
 			dest += destRowBytes * 2;
 		} else {
-
 			if (fullRedraw) {
+				// Copy the entire RGB32 scanline and synchronize
+				// the dirty reference buffer.
 
-				/*
-				 * Copy the entire source scanline directly.
-				 */
 				mmx_copy(dest, source, size);
-
-				/*
-				 * Synchronize the dirty reference with the
-				 * displayed bitmap.
-				 */
 				mmx_copy(dirty, source, size);
 			} else {
-				/*
-				 * Native-resolution dirty blitting.
-				 */
-				blit_windowed_dirty_mmx(source, dirty, dest, size, 1);
+				// Native-resolution RGB32 dirty blitting.
+
+				blit_windowed_dirty_mmx(source, dirty, dest, size, pixelWidth);
 			}
 
 			dest += destRowBytes;
@@ -4123,13 +4297,10 @@ PretendoWindow::DrawBitmap()
 }
 
 
-
-
 // -----------------------------------------------------------------------------
 // PretendoWindow::DrawOverlay
 //
-// Draws the overlay video path.  The legacy implementation is currently disabled
-// because overlay support is unavailable on the target hardware/path.
+// Reserved for future hardware-accelerated overlay rendering.
 //
 // Parameters:
 //   None.
@@ -4140,67 +4311,9 @@ PretendoWindow::DrawBitmap()
 void
 PretendoWindow::DrawOverlay()
 {
-	// drawing code for overlay
-	// no point to compile this code since we don't have overlay, and it's 32-bit only
-
-#if 0
-			source = reinterpret_cast<uint8 *>(fBackBuffer.bits);
-			dest = reinterpret_cast<uint8 *>(fOverlayBits);
-			size = PretendoWindow::screen_size::WIDTH / 2;
-			
-			blit_overlay(dest, source, size, fPaletteY, fPaletteYCbCr);
-		
-			
-			for (int32 y = 0; y < PretendoWindow::screen_size::HEIGHT; y++) {
-				asm volatile  ("pushl %%edi\n"
-					  		  "pushl %%esi\n"
-				  			  "pushl %%ebx\n"
-				  			  //"pushl %%ebp\n"
-				  	
-				  			  "movl %0, %%edi\n"	//dest
-				 	 		  "movl %1, %%esi\n"	//src
-				  			  "movl %2, %%ecx\n"	//size
-				  			  "movl %3, %%eax\n"	//Y
-					  		  "movl %4, %%edx\n"	//YCbCr
-					  
-				  		  	  "1:\n"
-				  		  	  "movl (%%esi), %%ebx\n"
-				  		  	  "shrl $16, %%ebx\n"
-				  		  	  "movl (%%eax,%%ebx,4), %%ebx\n"
-				  		  	  "shll $16, %%ebx\n"
-				  
-				  		  	  "pushl %%ecx\n"
-				  		  	  
-				  		  	  "movl (%%esi), %%ecx\n"
-				  		  	  "andl $0xffff, %%ecx\n"
-				  		  	  "movl (%%edx,%%ecx,4), %%ecx\n"
-		  
-		  				  	  "orl %%ebx, %%ecx\n"
-
-				  		  	  "movl %%ecx, (%%edi)\n"
-				  		  	  "addl $4, %%edi\n" 
-				  		  	  "addl $4, %%esi\n"
-				  			  
-				  			  "popl %%ecx\n"
-				  			  	
-				  		  	  "subl $1, %%ecx\n"
-				  		  	  "jnz 1b\n"
-				  
-				  	  		  //"popl %%ebp\n"
-				  		  	  "popl %%ebx\n"
-				  		  	  "popl %%esi\n"
-				  		  	  "popl %%edi\n"
-				  		  	  : 
-				  		  	  : "D"(dest), "S"(source), "c"(size), 
-				  		  	  "a"((uint32 *)fPaletteY), "d" ((uint32 *)fPaletteYCbCr)
-				  		  	  :
-				);
-				
-				source += fBackBuffer.row_bytes;
-				dest += fOverlayBitmap->BytesPerRow();
-			}
-#endif
+	// Overlay rendering is currently unsupported.
 }
+
 
 // -----------------------------------------------------------------------------
 // PretendoWindow::DrawFullScreen
@@ -4221,10 +4334,10 @@ PretendoWindow::DrawFullScreen()
 		uint8 *dest = fFrontBuffer.bits;
 		uint8 *source = fBackBuffer.bits;
 		uint8 *dirty = fDirtyBuffer.bits;
-		
+
 		int32 const dx = fFrontBuffer.row_bytes;
 		int32 const sx = fBackBuffer.row_bytes;
-				
+
 		for (int32 y = 0; y < screen_size::HEIGHT; y++) {
 			blit_2x_dirty_mmx(dest, source, dirty, dx, screen_size::WIDTH);
 			dest += (dx * 2);
@@ -4249,9 +4362,9 @@ PretendoWindow::DrawFullScreen()
 // -----------------------------------------------------------------------------
 void
 PretendoWindow::BlitScreen()
-{	
+{
 	// decide which blitter to use based on the current video framework
-	
+
 	if (fFrameworkChanging) {
 		return;
 	}
@@ -4259,15 +4372,15 @@ PretendoWindow::BlitScreen()
 	switch (fFramework) {
 		case video_framework::NONE:
 			break;
-			
+
 		case video_framework::BITMAP:
 			DrawBitmap();
 			break;
-			
+
 		case video_framework::OVERLAY:
 			DrawOverlay();
 			break;
-			
+
 		case video_framework::FULLSCREEN:
 			DrawFullScreen();
 			break;
@@ -4342,7 +4455,7 @@ PretendoWindow::ClearVideoView()
 //   Nothing.
 // -----------------------------------------------------------------------------
 void
-PretendoWindow::SubmitScanline(int32_t y, const uint32_t *pixels)
+PretendoWindow::SubmitScanline (int32_t y, const uint32_t *pixels)
 {
 	submit_scanline(y, pixels);
 }
@@ -4381,58 +4494,76 @@ PretendoWindow::submit_scanline (int scanline, const uint32_t *source)
 // Returns:
 //   Nothing.
 // -----------------------------------------------------------------------------
-void 
+void
 PretendoWindow::set_palette (const color_emphasis_t *intensity, const rgb_color_t *pal)
 {
+	// ---------------------------------------------------------------------
+	// Generate all eight NES color-emphasis palettes.
+	//
+	// The source palette contains 512 entries:
+	//
+	// Bits 0-5: NES color index (0-63).
+	// Bits 6-8: Color-emphasis state (0-7).
+	//
+	// The NTSC waveform model has already applied the emphasis
+	// effects, so no additional RGB multipliers are required.
+	// ---------------------------------------------------------------------
+
+	(void)intensity;
+
 	int32 i, j;
 	rgb_color c;
-	
-	// rgb palettes
-	for (i = 0; i < 8; i++) {
-		for (j = 0; j < 64; j++) {
-			c.red   = (pal[j].r * intensity[i].r);
-			c.green = (pal[j].g * intensity[i].g);
-			c.blue  = (pal[j].b * intensity[i].b);
-			
+
+	for (i = 0; i < 8; ++i) {
+		for (j = 0; j < 64; ++j) {
+			c.red = pal[i * 64 + j].r;
+			c.green = pal[i * 64 + j].g;
+			c.blue = pal[i * 64 + j].b;
+
+			// 8-bit indexed color.
 			fPalette8[i][j] = BScreen().IndexForColor(c.red, c.green, c.blue);
-						
+
+			// 16-bit RGB565.
 			fPalette16[i][j] = ((c.red & 0xf8) << 8);
-			fPalette16[i][j] |= ((c.green & 0xfc) << 3);  
+			fPalette16[i][j] |= ((c.green & 0xfc) << 3);
 			fPalette16[i][j] |= ((c.blue & 0xf8) >> 3);
-			
+
+			// 32-bit RGB.
 			fPalette32[i][j] = (c.red << 16) | (c.green << 8) | (c.blue & 0xff);
 		}
 	}
-	
-	// luma/chroma palette (for overlay)
+
+	// ---------------------------------------------------------------------
+	// Preserve the existing RGB565-to-YCbCr lookup tables.
+	// These are used by the legacy overlay implementation.
+	// ---------------------------------------------------------------------
+
 	uint8 y;
 	uint8 cb[65536];
 	uint8 cr[65536];
-	
-	for (i = 0; i < 65536; i++) {
-		// separate r,g,b components
+
+	for (i = 0; i < 65536; ++i) {
 		c.red = ((i & 0xf800) >> 11) << 3;
 		c.green = ((i & 0x07e0) >> 5) << 2;
 		c.blue = (i & 0x001f) << 3;
-		
-		// convert to y,cb,cr components
+
 		y = fPaletteY[i] = (uint8)((int16)((double)
 			(77.0 / 256.0) * (219 * (c.red / 256.0) + 16) +
 			(150.0 / 256.0) * (219 * (c.green / 256.0) + 16) +
 			(29.0 / 256.0) * (219 * (c.blue / 256.0) + 16)));
-			
+
 		cb[i] = (uint8)((int16)((double)
-			(-44.0 / 256.0) * (219 * (c.red / 256.0) + 16) - 
+			(-44.0 / 256.0) * (219 * (c.red / 256.0) + 16) -
 			(87.0 / 256.0) * (219 * (c.green / 256.0) + 16) +
 			(131.0 / 256.0) * (219 * (c.blue / 256.0) + 16) + 128.0));
-			
+
 		cr[i] = (uint8)((int16)((double)
 			(131.0 / 256.0) * (219 * (c.red / 256.0) + 16) -
 			(110.0 / 256.0) * (219 * (c.green / 256.0) + 16) -
 			(21.0 / 256.0) * (219 * (c.blue / 256.0) + 16) + 128.0));
-			
+
 		fPaletteYCbCr[i] = (cr[i] << 24) | (0 << 16) | (cb[i] << 8) | (y & 0xff);
-	}		
+	}
 }
 
 
@@ -4447,14 +4578,12 @@ PretendoWindow::set_palette (const color_emphasis_t *intensity, const rgb_color_
 // Returns:
 //   Nothing.
 // -----------------------------------------------------------------------------
-void  
+void
 PretendoWindow::start_frame()
-{	
+{
 	fPixelWidth = fFrontBuffer.pixel_width;
 	fBackBuffer.row_bytes = screen_size::WIDTH * fPixelWidth;
 }
-
-
 
 
 // -----------------------------------------------------------------------------
@@ -4547,87 +4676,91 @@ PretendoWindow::end_frame()
 status_t
 PretendoWindow::emulator_thread (void *data)
 {
-    PretendoWindow *window = reinterpret_cast<PretendoWindow *>(data);
+	PretendoWindow *window = reinterpret_cast<PretendoWindow *>(data);
 
-    while (true) {
+	while (true) {
 
-        /*
-         * When emulation is stopped, do not compete with the main window
-         * for the emulator mutex.
-         */
-        if (!window->fRunning) {
-            snooze(1000);
+		/*
+		 * When emulation is stopped, do not compete with the main window
+		 * for the emulator mutex.
+		 */
+		if (!window->fRunning) {
+			snooze(1000);
 
-            if (!window->fMutex) {
-                break;
-            }
+			if (!window->fMutex) {
+				break;
+			}
 
-            continue;
-        }
+			continue;
+		}
 
-        /*
-         * Acquire exclusive access to the emulation core before executing
-         * the next portion of the NES frame.
-         */
-        if (!window->LockMutex()) {
-            break;
-        }
+		/*
+		 * Acquire exclusive access to the emulation core before executing
+		 * the next portion of the NES frame.
+		 */
+		if (!window->LockMutex()) {
+			break;
+		}
 
-        if (!nes::ppu::system_paused) {
+		if (!nes::ppu::system_paused) {
+			window->start_frame();
+			/*
+			 * run_frame() returns false if an execution breakpoint,
+			 * memory watchpoint, or other debugger stop interrupts
+			 * execution before the frame finishes.
+			 */
+			const bool frameCompleted = nes::run_frame(window);
 
-            window->start_frame();
+			if (frameCompleted) {
+				/*
+				 * Only present video and transfer audio after an
+				 * entire frame has completed.
+				 */
+				window->end_frame();
 
-            /*
-             * run_frame() returns false if an execution breakpoint,
-             * memory watchpoint, or other debugger stop interrupts
-             * execution before the frame finishes.
-             */
-            const bool frameCompleted = nes::run_frame(window);
+				if (window->ShouldPollGlobalInput()) {
+					window->ReadKeyStates();
+				}
 
-            if (frameCompleted) {
+			} else if (nes::cpu::debug_breakpoint_hit()) {
+				/*
+				 * The CPU has stopped at a debugger condition.
+				 *
+				 * Suspend normal PPU execution so the worker does not
+				 * repeatedly attempt the same interrupted CPU cycle.
+				 *
+				 * Mute debugger audio and discard partially accumulated
+				 * host audio samples so suspended emulation does not
+				 * produce stale or incomplete audio output.
+				 *
 
-                /*
-                 * Only present video and transfer audio after an
-                 * entire frame has completed.
-                 */
-                window->end_frame();
+				 * Leave the CPU breakpoint latch intact. It will be
+				 * cleared by DebugResumeExecution().
+				 */
+				window->fDebuggerPausedEmulation = true;
+				nes::ppu::system_paused = true;
 
-                if (window->ShouldPollGlobalInput()) {
-                    window->ReadKeyStates();
-                }
+				window->MuteAudioForDebugging();
+				window->ClearAudioStaging();
+			}
+		}
 
-            } else if (nes::cpu::debug_breakpoint_hit()) {
+		/*
+		 * Always release the mutex, including when a debugger
+		 * breakpoint has interrupted execution.
+		 */
+		window->UnlockMutex();
 
-                /*
-                 * The CPU has stopped at a debugger condition.
-                 *
-                 * Suspend normal PPU execution so the worker does not
-                 * repeatedly attempt the same interrupted CPU cycle.
-                 *
-                 * Leave the CPU breakpoint latch intact. It will be
-                 * cleared by DebugResumeExecution().
-                 */
-                window->fDebuggerPausedEmulation = true;
-                nes::ppu::system_paused = true;
-            }
-        }
+		/*
+		 * Avoid spinning while the debugger owns the paused state.
+		 * The GUI remains free to receive keyboard and mouse events.
+		 */
+		if (nes::ppu::system_paused) {
+			snooze(10000);
+		}
+	}
 
-        /*
-         * Always release the mutex, including when a debugger
-         * breakpoint has interrupted execution.
-         */
-        window->UnlockMutex();
-
-        /*
-         * Avoid spinning while the debugger owns the paused state.
-         * The GUI remains free to receive keyboard and mouse events.
-         */
-        if (nes::ppu::system_paused) {
-            snooze(10000);
-        }
-    }
-
-    return B_OK;
+	return B_OK;
 }
 
 
@@ -4669,7 +4802,7 @@ inline void
 PretendoWindow::ReadKeyStates()
 {
 	get_key_info(&fKeyStates);
-	
+
 	CheckKey(Controller::INDEX_UP, 		fUpKey);
 	CheckKey(Controller::INDEX_DOWN, 	fDownKey);
 	CheckKey(Controller::INDEX_LEFT, 	fLeftKey);
@@ -4937,7 +5070,7 @@ PretendoWindow::CountVisibleToolWindows() const
 	countWindow(fAPUExplorerWindow);
 	countWindow(fAPUScopeWindow);
 	countWindow(fAPUFrameSequencerWindow);
-	
+
 	countWindow(fMapperExplorerWindow);
 
 	return count;
@@ -5021,28 +5154,75 @@ PretendoWindow::HideToolWindowForFullScreen (BWindow *window)
 // -----------------------------------------------------------------------------
 // PretendoWindow::SuspendToolWindowsForFullScreen
 //
-// Hides debugger and utility windows before entering fullscreen mode while
-// remembering which windows were visible.
+// Prepares debugger and tool-window suspension for fullscreen entry.
 //
-// Each tool window is inspected and hidden through HideToolWindowForFullScreen(),
-// with its previous visibility state stored for later restoration.  Tool-input
-// ownership is then cleared and controller input is reset so hidden debugger
-// windows cannot continue to affect fullscreen input handling.
+// Acquires the emulator mutex and verifies that normal execution has
+// not been interrupted by a debugger stop since fullscreen entry was
+// requested.
+//
+// Global CPU debugger stops are suppressed while the emulator mutex
+// remains held, preventing a BreakPoint or watchpoint from occurring
+// between execution-state validation and debugger-stop suppression.
+//
+// Configured BreakPoints, watchpoints, stack BreakPoints, and accumulated
+// hit counters are preserved.
+//
+// The emulator mutex is released before hiding tool windows to avoid
+// introducing window-looper and emulator-mutex lock-order dependencies.
+//
+// If preparation fails, the existing execution and tool-window states
+// remain unchanged.
 //
 // Parameters:
 //   None.
 //
 // Returns:
-//   Nothing.
+//   true if fullscreen tool-window suspension was successfully prepared;
+//   false if fullscreen entry must be rejected.
 // -----------------------------------------------------------------------------
-void
+bool
 PretendoWindow::SuspendToolWindowsForFullScreen()
 {
 	if (fToolWindowsSuspendedForFullScreen) {
-		return;
+		return false;
 	}
 
+	/*
+	 * Stopped emulation and normal pause retain the emulator
+	 * mutex. Do not attempt to reacquire it in either state.
+	 */
+	if (!fRunning || fPaused) {
+		return false;
+	}
+
+	if (!LockMutex(2000000)) {
+		std::cerr << "SuspendToolWindowsForFullScreen: timed out waiting for emulator mutex." << std::endl;
+		return false;
+	}
+
+	/*
+	 * Recheck execution state while the emulator worker thread
+	 * cannot advance the emulation core.
+	 *
+	 * A debugger stop may have occurred after fullscreen entry
+	 * was requested but before the mutex was acquired.
+	 */
+	if (!fRunning || IsEmulatorPaused() || nes::ppu::system_paused) {
+		UnlockMutex();
+		return false;
+	}
+
+	/*
+	 * Establish fullscreen debugger-stop suppression before
+	 * allowing the emulator worker thread to continue.
+	 */
 	fToolWindowsSuspendedForFullScreen = true;
+
+	if (nes::cpu::debug_breaks_enabled()) {
+		nes::cpu::debug_set_breaks_enabled(false);
+	}
+
+	UnlockMutex();
 
 	// -------------------------------------------------------------------------
 	// General tools
@@ -5051,7 +5231,7 @@ PretendoWindow::SuspendToolWindowsForFullScreen()
 	fWasROMInfoWindowVisibleBeforeFullScreen = HideToolWindowForFullScreen(fROMInfoWindow);
 	fWasPaletteWindowVisibleBeforeFullScreen = HideToolWindowForFullScreen(fPaletteWindow);
 	fWasInputWindowVisibleBeforeFullScreen = HideToolWindowForFullScreen(fInputWindow);
-	
+
 	// -------------------------------------------------------------------------
 	// Pattern Tables
 	// -------------------------------------------------------------------------
@@ -5105,33 +5285,31 @@ PretendoWindow::SuspendToolWindowsForFullScreen()
 	fWasAPUExplorerWindowVisibleBeforeFullScreen = HideToolWindowForFullScreen(fAPUExplorerWindow);
 	fWasAPUScopeWindowVisibleBeforeFullScreen = HideToolWindowForFullScreen(fAPUScopeWindow);
 	fWasAPUFrameSequencerWindowVisibleBeforeFullScreen = HideToolWindowForFullScreen(fAPUFrameSequencerWindow);
-	
+
 	// -------------------------------------------------------------------------
 	// Other tools
 	// -------------------------------------------------------------------------
-	
+
 	fWasMapperExplorerWindowVisibleBeforeFullScreen = HideToolWindowForFullScreen(fMapperExplorerWindow);
-	
-	
+
+
 	// No tool window owns fullscreen keyboard input while suspended.
 	fToolInputDepth = 0;
 
 	ClearControllerInput();
+
+	return true;
+
 }
 
 
 // -----------------------------------------------------------------------------
 // PretendoWindow::RestoreToolWindowsAfterFullScreen
 //
-// Restores debugger and utility windows that were visible before entering
-// fullscreen mode.
 //
-// Each tool window is shown only if it was visible before fullscreen was
-// activated.  After the windows are restored, tool-input ownership is rebuilt
-// from the number of currently visible tool windows, the saved visibility flags
-// are cleared, fullscreen tool-window suspension is ended, controller input is
-// cleared, and debugger views are refreshed.
-//
+// Global CPU debugger activation is restored after fullscreen tool-window
+// suspension ends. Debugger stops are re-enabled only when at least one
+// execution-related debugger window remains open.
 // Parameters:
 //   None.
 //
@@ -5199,7 +5377,7 @@ PretendoWindow::RestoreToolWindowsAfterFullScreen()
 	// -------------------------------------------------------------------------
 	// APU tools
 	// -------------------------------------------------------------------------
-	
+
 	ShowToolWindowAfterFullScreen(fAPUStatusWindow, fWasAPUStatusWindowVisibleBeforeFullScreen);
 	ShowToolWindowAfterFullScreen(fAPUWriteLogWindow, fWasAPUWriteLogWindowVisibleBeforeFullScreen);
 	ShowToolWindowAfterFullScreen(fAPUExplorerWindow, fWasAPUExplorerWindowVisibleBeforeFullScreen);
@@ -5209,9 +5387,9 @@ PretendoWindow::RestoreToolWindowsAfterFullScreen()
 	// -------------------------------------------------------------------------
 	// Other tools
 	// -------------------------------------------------------------------------
-	
+
 	ShowToolWindowAfterFullScreen(fMapperExplorerWindow, fWasMapperExplorerWindowVisibleBeforeFullScreen);
-	
+
 	// Rebuild ownership from the windows that actually survived fullscreen.
 	fToolInputDepth = CountVisibleToolWindows();
 
@@ -5276,19 +5454,27 @@ PretendoWindow::RestoreToolWindowsAfterFullScreen()
 	fWasAPUExplorerWindowVisibleBeforeFullScreen = false;
 	fWasAPUScopeWindowVisibleBeforeFullScreen = false;
 	fWasAPUFrameSequencerWindowVisibleBeforeFullScreen = false;
-	
+
 	// -------------------------------------------------------------------------
 	// Clear saved Other Tool visibility
 	// -------------------------------------------------------------------------
-	
+
 	fWasMapperExplorerWindowVisibleBeforeFullScreen = false;
-	
-	
+
+
 	fToolWindowsSuspendedForFullScreen = false;
 
 	ClearControllerInput();
+
+	/*
+	 * Restore the global CPU debugger-stop policy after the debugger
+	 * windows and their tool-input ownership have been restored.
+	 */
+	UpdateDebuggerActivation();
+
 	InvalidateDebugViews();
 }
+
 
 // -----------------------------------------------------------------------------
 // PretendoWindow::ConnectDebugViews
@@ -5388,14 +5574,16 @@ PretendoWindow::ResumeAudioAfterDebugging()
 // -----------------------------------------------------------------------------
 // PretendoWindow::StartEmulatorForRunning
 //
-// Starts the emulator in normal running mode.
+// Initializes a stopped emulator session for normal execution.
 //
-// If a ROM is loaded and emulation has not yet started, a hard reset is
-// performed, previous debugger breakpoint-hit state is cleared, debugger audio
-// muting is disabled, and PPU execution is resumed.  Controller input is cleared,
-// the host audio stream is reset and started, fullscreen mode is re-enabled, and
-// all debugger/normal pause state is cleared before the emulator mutex is
-// released to begin continuous execution.
+// Resets the emulation core, clears any latched debugger stop, restores
+// normal audio output, and clears controller input.
+//
+// Once initialization is complete, mark emulation as running, synchronize
+// fullscreen menu availability, and release the retained emulator mutex.
+//
+// Notify the CPU disassembly view after releasing the mutex so it can
+// discard any frozen snapshot and resume following the live CPU PC.
 //
 // Parameters:
 //   None.
@@ -5429,29 +5617,31 @@ PretendoWindow::StartEmulatorForRunning()
 		fAudioStream->Start();
 	}
 
-	if (fVideoMenu && fVideoMenu->ItemAt(video_framework::FULLSCREEN)) {
-		fVideoMenu->ItemAt(video_framework::FULLSCREEN)->SetEnabled(true);
-	}
-
 	fDebuggerPausedEmulation = false;
 	fPaused = false;
 	fRunning = true;
 
+	UpdateFullscreenMenuAvailability();
+
 	fMutex->Unlock();
+
+	NotifyCPUDisasmExecutionComplete();
 }
 
 
 // -----------------------------------------------------------------------------
 // PretendoWindow::EnsureDebugSessionStarted
 //
-// Ensures that a valid debugger-controlled emulation session is running.
+// Initializes a debugger-controlled emulation session if a ROM is
+// loaded but emulation has not yet started.
 //
-// If emulation has not yet started, a hard reset is performed, any previous
-// breakpoint-hit state is cleared, debugger audio is muted, and PPU execution is
-// paused.  The host audio stream is also cleared, repaced, and muted before
-// controller input is reset.  The emulator is then marked as running, fullscreen
-// mode is re-enabled, and the emulator mutex is released so debugger-controlled
-// stepping can proceed.
+// The emulator mutex is already retained while stopped. Initialize
+// the emulation core, establish debugger-controlled suspension,
+// synchronize fullscreen menu availability, and release the mutex
+// so debugger operations can acquire it.
+//
+// Normal pause and debugger pause are tracked independently.
+// Fullscreen entry remains prohibited during debugger suspension.
 //
 // Parameters:
 //   None.
@@ -5462,49 +5652,123 @@ PretendoWindow::StartEmulatorForRunning()
 void
 PretendoWindow::EnsureDebugSessionStarted()
 {
-	if (fRunning) {
-		return;
-	}
-
-	if (!nes::cart.mapper()) {
+	if (fRunning || !nes::cart.mapper()) {
 		return;
 	}
 
 	reset(nes::reset_type::hard);
 
 	nes::cpu::debug_clear_breakpoint_hit();
-	nes::apu::debug_set_audio_muted(true);
 	nes::ppu::system_paused = true;
 
+	MuteAudioForDebugging();
+	ClearControllerInput();
+	ClearAudioStaging();
+
 	if (fAudioStream) {
-		fAudioStream->ClearBuffer();
-		fAudioStream->ResetPacing();
-		fAudioStream->SetMuted(true);
+		fAudioStream->Start();
 	}
 
-	ClearControllerInput();
-
+	fPaused = false;
+	fDebuggerPausedEmulation = true;
 	fRunning = true;
 
-	if (fVideoMenu && fVideoMenu->ItemAt(video_framework::FULLSCREEN)) {
-		fVideoMenu->ItemAt(video_framework::FULLSCREEN)->SetEnabled(true);
-	}
+	fEmuMenu->ItemAt(1)->SetMarked(false);
 
-	fMutex->Unlock();
+	UpdateFullscreenMenuAvailability();
+
+	UnlockMutex();
 }
 
 
 // -----------------------------------------------------------------------------
-// PretendoWindow::StartEmulatorForDebugging
+// PretendoWindow::PrepareDebuggerExecution
 //
-// Starts the emulator in a debugger-controlled paused state.
+// Prepares the emulator for debugger-controlled execution.
 //
-// A hard reset is performed when a ROM is loaded but emulation has not yet
-// started.  Any previous debugger breakpoint-hit state is cleared, PPU execution
-// is paused, debugger audio is muted, controller input is cleared, and the host
-// audio stream is started.  Fullscreen mode is re-enabled, the emulator is marked
-// as running and paused, and the emulator mutex is released so the worker thread
-// can begin servicing debugger-controlled execution.
+// If emulation is stopped, initialize a debugger session. If emulation
+// is normally paused, transfer the retained emulator mutex to the
+// debugger operation and establish debugger-controlled suspension.
+//
+// If emulation is running normally, acquire the emulator mutex before
+// establishing debugger-controlled suspension.
+//
+// Fullscreen menu availability is synchronized after establishing
+// debugger suspension in either execution path.
+//
+// On success, the emulator mutex is acquired and must be released
+// by the caller after completing the debugger operation.
+//
+// This function must execute on the main window's looper thread.
+//
+// Parameters:
+//   None.
+//
+// Returns:
+//   true if the emulator is ready and the mutex has been acquired.
+// -----------------------------------------------------------------------------
+bool
+PretendoWindow::PrepareDebuggerExecution()
+{
+	if (!nes::cart.mapper()) {
+		return false;
+	}
+
+	EnsureDebugSessionStarted();
+
+	if (!fRunning) {
+		return false;
+	}
+
+	if (fPaused) {
+		/*
+		 * The normal pause already holds the emulator mutex.
+		 * Transfer that retained lock to the debugger operation.
+		 */
+		nes::ppu::system_paused = true;
+		fDebuggerPausedEmulation = true;
+
+		MuteAudioForDebugging();
+		ClearControllerInput();
+
+		fPaused = false;
+
+		fEmuMenu->ItemAt(1)->SetMarked(false);
+
+		if (fAudioStream) {
+			fAudioStream->Start();
+		}
+
+		UpdateFullscreenMenuAvailability();
+
+		return true;
+	}
+
+	if (!LockMutex(2000000)) {
+		std::cerr << "PrepareDebuggerExecution: timed out waiting for emulator mutex." << std::endl;
+		return false;
+	}
+
+	nes::ppu::system_paused = true;
+	fDebuggerPausedEmulation = true;
+
+	MuteAudioForDebugging();
+	ClearControllerInput();
+
+	UpdateFullscreenMenuAvailability();
+
+	return true;
+}
+
+
+// -----------------------------------------------------------------------------
+// PretendoWindow::NotifyCPUDisasmExecutionComplete
+//
+// Notifies the CPU disassembly view that a debugger execution command
+// has completed.
+//
+// The notification is dispatched asynchronously so the disassembly view
+// can update its program counter context on its own window thread.
 //
 // Parameters:
 //   None.
@@ -5513,49 +5777,50 @@ PretendoWindow::EnsureDebugSessionStarted()
 //   Nothing.
 // -----------------------------------------------------------------------------
 void
-PretendoWindow::StartEmulatorForDebugging()
+PretendoWindow::NotifyCPUDisasmExecutionComplete()
 {
-	if (fRunning) {
+	if (!fCPUDisasmWindow) {
 		return;
 	}
 
-	if (!nes::cart.mapper()) {
+	if (!fCPUDisasmWindow->Lock()) {
 		return;
 	}
 
-	reset(nes::reset_type::hard);
+	BView *child = fCPUDisasmWindow->ChildAt(0);
+	CPUDisasmView *view = dynamic_cast<CPUDisasmView *>(child);
 
-	nes::cpu::debug_clear_breakpoint_hit();
-	nes::ppu::system_paused = true;
-	
-	MuteAudioForDebugging();
-	ClearControllerInput();
-
-	if (fAudioStream) {
-		fAudioStream->Start();
+	if (view) {
+		fCPUDisasmWindow->PostMessage(kCPUDisasmExecutionComplete, view);
 	}
 
-	if (fVideoMenu && fVideoMenu->ItemAt(video_framework::FULLSCREEN)) {
-		fVideoMenu->ItemAt(video_framework::FULLSCREEN)->SetEnabled(true);
-	}
-
-	fRunning = true;
-	fPaused = true;
-
-	fMutex->Unlock();
+	fCPUDisasmWindow->Unlock();
 }
 
 
 // -----------------------------------------------------------------------------
 // PretendoWindow::DebugStepInstruction
 //
-// Executes exactly one CPU instruction while the emulator is under debugger
-// control.
+// Executes one CPU instruction under debugger control.
 //
-// Debugger audio is muted before stepping, the emulator is placed into its
-// debugger-paused state, controller input is cleared, and the emulator mutex is
-// acquired before the core step is performed.  After the instruction completes,
-// the last rendered frame and open debugger views are refreshed.
+// Requests originating from another window thread are dispatched to the main
+// window's looper. The debugger execution state is then prepared and the
+// emulator mutex acquired before the instruction is executed.
+//
+// Prepare the CPU for explicit single-instruction stepping. Existing latched
+// debugger stops are released using the CPU's reason-aware resume mechanism.
+//
+// When no debugger stop is latched, suppress BreakPoint checks once at the
+// current instruction boundary so an enabled execute BreakPoint does not
+// require an additional step command before the instruction can execute.
+//
+// Memory READ/WRITE watchpoints remain active during instruction execution.
+//
+// After execution, the emulator mutex is released before refreshing the
+// video output and debugger views.
+//
+// The CPU disassembly view receives an asynchronous completion notification
+// so it can update its instruction context on its own window thread.
 //
 // Parameters:
 //   None.
@@ -5566,25 +5831,16 @@ PretendoWindow::StartEmulatorForDebugging()
 void
 PretendoWindow::DebugStepInstruction()
 {
-	if (!nes::cart.mapper()) {
+	if (find_thread(nullptr) != Thread()) {
+		PostMessage(messages::DEBUG_STEP_INSTRUCTION);
 		return;
 	}
 
-	nes::apu::debug_set_audio_muted(true);
-
-	if (fAudioStream) {
-		fAudioStream->SetMuted(true);
-	}
-
-	nes::ppu::system_paused = true;
-	fDebuggerPausedEmulation = true;
-
-	ClearControllerInput();
-
-	if (!LockMutex(2000000)) {
-		printf("DebugStepInstruction: timed out waiting for emulator mutex\n");
+	if (!PrepareDebuggerExecution()) {
 		return;
 	}
+
+	nes::cpu::debug_prepare_instruction_step();
 
 	nes::debug_step_instruction();
 
@@ -5592,8 +5848,8 @@ PretendoWindow::DebugStepInstruction()
 
 	RedrawLastFrame();
 	InvalidateDebugViews();
+	NotifyCPUDisasmExecutionComplete();
 }
-
 
 
 // -----------------------------------------------------------------------------
@@ -5601,10 +5857,17 @@ PretendoWindow::DebugStepInstruction()
 //
 // Loads a ROM from a filesystem path using the shared ROM-loading routine.
 //
-// The previous cartridge is released before loading the new ROM. Once the
-// cartridge has been loaded successfully, the NES subsystems are reset,
-// video buffers are refreshed, controller and audio state are cleared,
+// The previous cartridge is stopped and released before loading the new ROM.
+// Once the cartridge has been loaded successfully, the NES subsystems are
+// reset, video buffers are refreshed, controller and audio state are cleared,
 // and debugger windows are synchronized with the new cartridge.
+//
+// The newly loaded cartridge remains stopped.  The emulator mutex remains
+// retained until execution is explicitly started through Run or a debugger
+// execution command.
+//
+// Keeping the cartridge stopped allows debugger inspection and breakpoint
+// configuration before normal CPU execution begins.
 //
 // This routine is shared by menu-based ROM loading, recent-document
 // loading, and drag-and-drop loading.
@@ -5642,7 +5905,11 @@ PretendoWindow::LoadROMPath (const char *path)
 	// Clear any input state left by the previous cartridge.
 	ClearControllerInput();
 
-	// Resume emulation and restore audio output.
+	/*
+	 * Clear debugger suspension and audio muting state in preparation
+	 * for subsequent execution.  The newly loaded cartridge remains
+	 * stopped until execution is explicitly started.
+	 */
 	nes::apu::debug_set_audio_muted(false);
 	nes::ppu::system_paused = false;
 
@@ -5698,17 +5965,130 @@ PretendoWindow::LoadROMPath (const char *path)
 
 
 // -----------------------------------------------------------------------------
+// PretendoWindow::CPUDisasmWindowClosed
+//
+// Clears the stored CPU Disassembly debugger window pointer and releases
+// its tool-input ownership.
+//
+// Updates global CPU debugger activation after the window closes.
+// If no execution-related debugger windows remain available, debugger
+// stops are suppressed and any debugger-controlled suspension is released.
+//
+// Normal emulator pause and stopped emulation are preserved.
+//
+// Parameters:
+//   None.
+//
+// Returns:
+//   Nothing.
+// -----------------------------------------------------------------------------
+void
+PretendoWindow::CPUDisasmWindowClosed()
+{
+	fCPUDisasmWindow = nullptr;
+	EndToolInput();
+
+	UpdateDebuggerActivation();
+}
+
+
+// -----------------------------------------------------------------------------
+// PretendoWindow::UpdateDebuggerActivation
+//
+// Updates the global CPU debugger-stop enable state according to the
+// availability of execution-related debugger windows.
+//
+// Execute BreakPoints, memory watchpoints, and stack BreakPoints remain
+// active while CPU Disassembly, BreakPoint Manager, or the Stack debugger
+// is available.
+//
+// Debugger stops are suppressed when all execution-related debugger
+// windows are closed or suspended for fullscreen mode.
+//
+// Configured debugger conditions and accumulated hit counters are
+// preserved while debugger stops are suppressed.
+//
+// Requests originating from another window thread are dispatched to
+// the main window's looper.
+//
+// When emulation is stopped or normally paused, the emulator mutex is
+// already retained. Otherwise, acquire the mutex before modifying the
+// CPU debugger state.
+//
+// If debugger stops are disabled while emulation is debugger-paused,
+// resume normal execution after releasing the emulator mutex.
+//
+// Normal emulator pause and stopped emulation are preserved.
+//
+// Parameters:
+//   None.
+//
+// Returns:
+//   Nothing.
+// -----------------------------------------------------------------------------
+void
+PretendoWindow::UpdateDebuggerActivation()
+{
+	if (find_thread(nullptr) != Thread()) {
+		PostMessage(messages::DEBUG_UPDATE_ACTIVATION);
+		return;
+	}
+
+	const bool breaksEnabled = !fToolWindowsSuspendedForFullScreen
+			&& (fCPUDisasmWindow || fBreakPointWindow || fStackWindow);
+
+	/*
+	 * Stopped emulation and normal pause already retain the
+	 * emulator mutex.
+	 */
+	const bool needLock = fRunning && !fPaused;
+
+	if (needLock && !LockMutex(2000000)) {
+		std::cerr << "UpdateDebuggerActivation: timed out waiting for emulator mutex." << std::endl;
+		return;
+	}
+
+	/*
+	 * Apply the global debugger-stop policy without modifying
+	 * individual BreakPoint definitions or accumulated hit counters.
+	 */
+	if (nes::cpu::debug_breaks_enabled() != breaksEnabled) {
+		nes::cpu::debug_set_breaks_enabled(breaksEnabled);
+	}
+
+	/*
+	 * Determine whether an unattended debugger suspension must
+	 * be released.
+	 *
+	 * Never override normal pause or stopped emulation.
+	 */
+	const bool resumeExecution = !breaksEnabled && fRunning && !fPaused
+			&& (fDebuggerPausedEmulation || nes::ppu::system_paused);
+
+	if (needLock) {
+		UnlockMutex();
+	}
+
+	if (resumeExecution) {
+		DebugResumeExecution();
+	}
+}
+
+
+// -----------------------------------------------------------------------------
 // PretendoWindow::DebugResumeExecution
 //
 // Resumes normal emulator execution after a debugger-controlled stop.
 //
-// The CPU breakpoint latch must be released before allowing the PPU to run
-// again.  debug_resume_past_breakpoint() handles execute and stack breakpoints
-// at instruction boundaries, as well as memory watchpoints encountered during
-// an instruction.
+// Requests originating from another window thread are dispatched to the main
+// window's looper. The emulator execution state is then prepared and the
+// emulator mutex acquired before releasing the CPU breakpoint latch.
 //
-// Controller input is cleared, debugger audio muting is disabled, and the
-// debugger-owned pause state is released.
+// Controller input is cleared, normal audio output is restored, and debugger
+// suspension is released before the emulator mutex is unlocked.
+//
+// Fullscreen menu availability is synchronized after clearing debugger
+// suspension so fullscreen entry becomes available during normal execution.
 //
 // Parameters:
 //   None.
@@ -5719,39 +6099,54 @@ PretendoWindow::LoadROMPath (const char *path)
 void
 PretendoWindow::DebugResumeExecution()
 {
-    // Release the CPU breakpoint latch and prepare the next instruction
-    // boundary appropriately for the type of breakpoint that was hit.
-    nes::cpu::debug_resume_past_breakpoint();
-
-    ClearControllerInput();
-
-    nes::apu::debug_set_audio_muted(false);
-
-    if (fAudioStream) {
-    	fAudioStream->ClearBuffer();
-    	fAudioStream->ResetPacing();
-    	fAudioStream->SetMuted(false);
+	if (find_thread(nullptr) != Thread()) {
+		PostMessage(messages::DEBUG_RESUME);
+		return;
 	}
 
-    fDebuggerPausedEmulation = false;
-    nes::ppu::system_paused = false;
+	if (!PrepareDebuggerExecution()) {
+		return;
+	}
 
-    InvalidateDebugViews();
+	// Release the CPU breakpoint latch and prepare the next instruction
+	// boundary appropriately for the type of breakpoint that was hit.
+	nes::cpu::debug_resume_past_breakpoint();
+
+	ResumeAudioAfterDebugging();
+
+	fDebuggerPausedEmulation = false;
+	nes::ppu::system_paused = false;
+
+	UpdateFullscreenMenuAvailability();
+
+	UnlockMutex();
+
+	InvalidateDebugViews();
+	NotifyCPUDisasmExecutionComplete();
 }
 
 
 // -----------------------------------------------------------------------------
 // PretendoWindow::DebugStepFrame
 //
-// Enters debugger frame-step mode and advances one full PPU frame.  Controller
-// input is cleared before stepping so debugger shortcuts do not also act as
-// emulator controller buttons.
+// Advances emulation toward the next PPU frame boundary under debugger control.
 //
-// The debugger pause is tracked separately from the emulator's normal Pause
-// command so closing the debugger can safely resume execution only when the
-// debugger itself caused the pause.
+// Requests originating from another window thread are dispatched to the main
+// window's looper. The debugger execution state is then prepared and the
+// emulator mutex acquired before the frame is executed.
 //
-// Audio output is muted while debugger stepping is active.
+// Release any latched debugger stop using the CPU's reason-aware resume
+// mechanism. Instruction-boundary BreakPoints and memory watchpoints require
+// different handling when execution resumes.
+//
+// Execution may be interrupted by another debugger stop condition before
+// the frame is completed.
+//
+// After execution, the emulator mutex is released before refreshing the
+// video output and debugger views.
+//
+// The CPU disassembly view receives an asynchronous completion notification
+// so it can update its instruction context on its own window thread.
 //
 // Parameters:
 //   None.
@@ -5762,25 +6157,16 @@ PretendoWindow::DebugResumeExecution()
 void
 PretendoWindow::DebugStepFrame()
 {
-	if (!nes::cart.mapper()) {
+	if (find_thread(nullptr) != Thread()) {
+		PostMessage(messages::DEBUG_STEP_FRAME);
 		return;
 	}
 
-	nes::apu::debug_set_audio_muted(true);
-
-	if (fAudioStream) {
-		fAudioStream->SetMuted(true);
-	}
-
-	nes::ppu::system_paused = true;
-	fDebuggerPausedEmulation = true;
-
-	ClearControllerInput();
-
-	if (!LockMutex(2000000)) {
-		printf("DebugStepFrame: timed out waiting for emulator mutex\n");
+	if (!PrepareDebuggerExecution()) {
 		return;
 	}
+
+	nes::cpu::debug_resume_past_breakpoint();
 
 	nes::debug_step_frame();
 
@@ -5788,6 +6174,7 @@ PretendoWindow::DebugStepFrame()
 
 	RedrawLastFrame();
 	InvalidateDebugViews();
+	NotifyCPUDisasmExecutionComplete();
 }
 
 
@@ -5898,14 +6285,275 @@ PretendoWindow::IsEmulatorPaused() const
 
 
 // -----------------------------------------------------------------------------
+// PretendoWindow::CaptureCPUTraceSnapshot
+//
+// Captures a coherent chronological snapshot of the CPU execution trace.
+//
+// This function must be called from the main emulator window looper so
+// semaphore ownership and emulator lifecycle transitions can be coordinated
+// with the existing execution-control operations.
+//
+// When emulation is stopped or normally paused, the emulator semaphore is
+// already retained by the main window. Do not reacquire it in those states.
+//
+// During normal execution or debugger-controlled suspension, acquire the
+// emulator semaphore before copying the CPU trace and release it immediately
+// afterward.
+//
+// No debugger window locking, instruction decoding, or drawing is performed
+// while acquiring the snapshot.
+//
+// Parameters:
+//   entries  - Destination buffer receiving chronological trace entries.
+//   capacity - Maximum number of entries the destination can hold.
+//   count    - Receives the number of successfully copied trace entries.
+//
+// Returns:
+//   true if snapshot acquisition succeeded, including an empty snapshot;
+//   false if the destination is invalid, the calling thread is incorrect,
+//   or exclusive access to the emulation core could not be obtained.
+// -----------------------------------------------------------------------------
+bool
+PretendoWindow::CaptureCPUTraceSnapshot (nes::cpu::trace_entry_t *entries,
+										uint32 capacity, uint32 &count)
+{
+	count = 0;
+
+	if (!entries || capacity == 0) {
+		return false;
+	}
+
+	/*
+	 * Emulator lifecycle state must be inspected from the main window
+	 * looper, not from an independently running debugger window.
+	 */
+	if (find_thread(nullptr) != Thread()) {
+		return false;
+	}
+
+	if (!fMutex) {
+		return false;
+	}
+
+	/*
+	 * An unloaded cartridge has no execution trace to present.
+	 */
+	if (!nes::cart.mapper()) {
+		return true;
+	}
+
+	/*
+	 * Stopped and normally paused emulation already retain the
+	 * emulator semaphore.
+	 *
+	 * Debugger-controlled suspension does not retain it, so exclusive
+	 * access is still required when fRunning is true and fPaused is false.
+	 */
+	const bool needLock = fRunning && !fPaused;
+
+	if (needLock && !LockMutex(2000000)) {
+		return false;
+	}
+
+	/*
+	 * Copy the retained CPU execution trace while the emulation core
+	 * cannot modify its circular buffer.
+	 */
+	count = nes::cpu::debug_copy_trace(entries, capacity);
+
+	/*
+	 * Release only the semaphore acquired by this function.
+	 *
+	 * Preserve the retained semaphore when emulation is stopped or
+	 * normally paused.
+	 */
+	if (needLock) {
+		UnlockMutex();
+	}
+
+	return true;
+}
+
+
+// -----------------------------------------------------------------------------
+// PretendoWindow::HandleCPUTraceSnapshotRequest
+//
+// Handles an asynchronous CPU execution trace snapshot request from a
+// debugger view.
+//
+// The requesting view supplies a reply messenger and request identifier.
+// The messenger allows the snapshot to be delivered without retaining a
+// raw pointer to the requesting debugger window or view.
+//
+// A coherent chronological copy of the CPU trace is acquired before the
+// reply message is constructed. Any emulator semaphore acquired during
+// snapshot acquisition is released before the reply is sent.
+//
+// Trace entries are copied into the reply message itself, so the receiving
+// view does not depend on the lifetime of this function's temporary buffer.
+//
+// Parameters:
+//   message - Incoming CPU trace snapshot request.
+//
+// Returns:
+//   Nothing.
+// -----------------------------------------------------------------------------
+void
+PretendoWindow::HandleCPUTraceSnapshotRequest (BMessage *message)
+{
+	if (!message) {
+		return;
+	}
+
+	BMessenger replyTo;
+
+	if (message->FindMessenger("reply_to", &replyTo) != B_OK) {
+		return;
+	}
+
+	if (!replyTo.IsValid()) {
+		return;
+	}
+
+	int64 requestID = 0;
+
+	if (message->FindInt64("request_id", &requestID) != B_OK) {
+		return;
+	}
+
+	/*
+	 * Allocate temporary storage for the complete retained CPU trace.
+	 *
+	 * This storage remains private to the main window looper and is
+	 * never accessed directly by the requesting debugger view.
+	 */
+	nes::cpu::trace_entry_t entries[nes::cpu::CPU_TRACE_CAPACITY];
+
+	uint32 count = 0;
+
+	const bool success = CaptureCPUTraceSnapshot(
+		entries, nes::cpu::CPU_TRACE_CAPACITY, count);
+
+	// begin temporary
+
+	// TEMPORARY DIAGNOSTIC I11.A.D1
+	//
+	// Detect consecutive retained trace entries containing BEQ $C934
+	// at $C936, then dump the surrounding raw CPU trace entries.
+
+	static bool sTraceDiagnosticPrinted = false;
+
+	if (success && !sTraceDiagnosticPrinted && count >= 2) {
+		for (uint32 i = 1; i < count; i++) {
+			const nes::cpu::trace_entry_t &previous = entries[i - 1];
+			const nes::cpu::trace_entry_t &current = entries[i];
+
+			if (previous.pc != 0xc936 || current.pc != 0xc936) {
+				continue;
+			}
+
+			if (previous.bytes[0] != 0xf0 || previous.bytes[1] != 0xfc
+					|| current.bytes[0] != 0xf0 || current.bytes[1] != 0xfc) {
+				continue;
+			}
+
+			if (current.cycle <= previous.cycle
+					|| current.cycle - previous.cycle != 6) {
+				continue;
+			}
+
+			sTraceDiagnosticPrinted = true;
+
+			const uint32 first = (i > 16) ? i - 16 : 0;
+			const uint32 last = (i + 17 < count) ? i + 17 : count;
+
+			printf("\n[I11.A.D1 RAW CPU TRACE]\n");
+			printf("count=%u suspicious_index=%u\n",
+				(unsigned)count, (unsigned)i);
+
+			for (uint32 j = first; j < last; j++) {
+				const nes::cpu::trace_entry_t &entry = entries[j];
+
+				printf(
+					"[%04u] cycle=%llu PC=%04X "
+					"bytes=%02X %02X %02X "
+					"A=%02X X=%02X Y=%02X S=%02X P=%02X\n",
+					(unsigned)j,
+					(unsigned long long)entry.cycle,
+					(unsigned)entry.pc,
+					(unsigned)entry.bytes[0],
+					(unsigned)entry.bytes[1],
+					(unsigned)entry.bytes[2],
+					(unsigned)entry.a,
+					(unsigned)entry.x,
+					(unsigned)entry.y,
+					(unsigned)entry.s,
+					(unsigned)entry.p
+				);
+			}
+
+			printf("[I11.A.D1 END RAW CPU TRACE]\n\n");
+
+			break;
+		}
+	}
+	// end temporary
+
+
+
+
+	/*
+	 * Construct the reply only after synchronized trace acquisition
+	 * has completed.
+	 */
+	BMessage reply(messages::DEBUG_CPU_TRACE_SNAPSHOT);
+
+	if (reply.AddInt64("request_id", requestID) != B_OK) {
+		return;
+	}
+
+	if (reply.AddBool("success", success) != B_OK) {
+		return;
+	}
+
+	if (reply.AddInt32("count", static_cast<int32>(count)) != B_OK) {
+		return;
+	}
+
+	/*
+	 * An empty snapshot is a valid result and requires no trace payload.
+	 *
+	 * AddData() copies the supplied bytes into the BMessage, allowing
+	 * the temporary trace buffer to be discarded when this function
+	 * returns.
+	 */
+	if (success && count > 0) {
+		const ssize_t dataSize = static_cast<ssize_t>(
+			count * sizeof(nes::cpu::trace_entry_t));
+
+		if (reply.AddData("entries", B_RAW_TYPE, entries,
+						 dataSize) != B_OK) {
+			return;
+		}
+	}
+
+	/*
+	 * Deliver the reply without waiting for the debugger view to process
+	 * it. A closed debugger window or unavailable message port must not
+	 * block the main emulator looper.
+	 */
+	replyTo.SendMessage(&reply, static_cast<BHandler *>(nullptr), 0);
+}
+
+
+// -----------------------------------------------------------------------------
 // PretendoWindow::InvalidateDebugViews
 //
 // Refreshes open debugger/tool windows after a debugger-controlled state
 // change, such as single-stepping one CPU instruction.
 //
-// CPUDisasmWindow is intentionally not invalidated here because the disassembly
-// view is usually the caller during single-step and will invalidate itself after
-// updating its PC/follow state.
+// CPUDisasmWindow is refreshed separately following debugger execution
+// commands through NotifyCPUDisasmExecutionComplete().
 //
 // Parameters:
 //   None.
@@ -5936,8 +6584,8 @@ PretendoWindow::InvalidateDebugViews()
 	InvalidateWindowContents(fPPUWriteLogWindow);
 	InvalidateWindowContents(fPPUMemoryWindow);
 
-	// Do not invalidate fCPUDisasmWindow here.
-	// CPUDisasmView handles debugger stepping/frozen-state redraw itself.
+	// CPU disassembly refresh is dispatched separately after debugger
+	// execution commands have completed.
 
 	InvalidateWindowContents(fCPUStatusWindow);
 	InvalidateWindowContents(fCPUMemoryWindow);
@@ -5951,10 +6599,9 @@ PretendoWindow::InvalidateDebugViews()
 	InvalidateWindowContents(fAPUExplorerWindow);
 	InvalidateWindowContents(fAPUScopeWindow);
 	InvalidateWindowContents(fAPUFrameSequencerWindow);
-	
+
 	InvalidateWindowContents(fMapperExplorerWindow);
 }
-
 
 // -----------------------------------------------------------------------------
 // PretendoWindow::ClearPaletteDebuggerHighlight
@@ -6136,24 +6783,24 @@ PretendoWindow::SaveSettings()
 	// assemble path
 	BString path = Settings::configDirectory().c_str();
 	path += "/pretendo_window";
-	
+
 	BFile file;
 	status_t status;
 	off_t size;
 
 	// load settings file
 	status = file.SetTo(path, B_READ_WRITE|B_CREATE_FILE);
-	
+
 	if (status == B_OK) {
 		file.GetSize(&size);
-		
+
 		if (size == 0) {
 			// file is empty, stash default settings
 			fSettingsMessage->AddInt32("window_x", Frame().left);
 			fSettingsMessage->AddInt32("window_y", Frame().top);
 			fSettingsMessage->AddBool("double_size", false);
 			fSettingsMessage->AddString("rom_dir", "/boot/home");
-			
+
 			fSettingsMessage->AddInt8("input_up_key", default_keys::UP);
 			fSettingsMessage->AddInt8("input_down_key", default_keys::DOWN);
 			fSettingsMessage->AddInt8("input_left_key", default_keys::LEFT);
@@ -6161,14 +6808,14 @@ PretendoWindow::SaveSettings()
 			fSettingsMessage->AddInt8("input_select_key", default_keys::SELECT);
 			fSettingsMessage->AddInt8("input_start_key", default_keys::START);
 			fSettingsMessage->AddInt8("input_b_key", default_keys::B);
-			fSettingsMessage->AddInt8("input_a_key", default_keys::A);	
+			fSettingsMessage->AddInt8("input_a_key", default_keys::A);
 		} else {
 			// replace old settings
 			fSettingsMessage->ReplaceInt32("window_x", Frame().left);
 			fSettingsMessage->ReplaceInt32("window_y", Frame().top);
 			fSettingsMessage->ReplaceBool("double_size", fDoubled);
 			fSettingsMessage->ReplaceString("rom_dir", fROMDirectory);
-			
+
 			fSettingsMessage->ReplaceInt8("input_up_key", fUpKey);
 			fSettingsMessage->ReplaceInt8("input_down_key", fDownKey);
 			fSettingsMessage->ReplaceInt8("input_left_key", fLeftKey);
@@ -6177,152 +6824,11 @@ PretendoWindow::SaveSettings()
 			fSettingsMessage->ReplaceInt8("input_start_key", fStartKey);
 			fSettingsMessage->ReplaceInt8("input_b_key", fBKey);
 			fSettingsMessage->ReplaceInt8("input_a_key", fAKey);
-		}		
-		
+		}
+
 		// write to file
 		fSettingsMessage->Flatten(&file);
 	} else {
 		// eli: handle error if we can't open the file?
 	}
 }
-
-#if 0
-static uint8 asciiToKeyCode[] = {
-	/* 0x00 */	0x0, 	// B_ASCII_NUL
-	/* 0x01 */	0x20,	// B_HOME	 
-	/* 0x02 */	0x0, 	// B_ASCII_START_TEXT
-	/* 0x03 */	0x0, 	// B_ASCII_END_TEXT
-	/* 0x04 */	0xf, 	// B_END
-	/* 0x05 */	0x7e, 	// B_INSERT
-	/* 0x06 */	0x0, 	// B_ASCII_ACKNOWLEDGE
-	/* 0x07 */	0x0, 	// B_ASCIII_BELL
-	/* 0x08 */	0x0,	// B_BACKSPACE 
-	/* 0x09 */	0x26,	// B_TAB
-	/* 0x0a */	0x47,	// B_RETURN B_ENTER
-	/* 0x0b */	0x7f,	// B_PAGE_UP
-	/* 0x0c */	0x10,	// B_PAGE_DOWN	
-	/* 0x0d */	0x47,	// B_ASCII_CARRIAGE_RETURN
-	/* 0x0e */	0x0,	// B_ASCII_SHIFT_OUT
-	/* 0x0f */	0x0,	// B_ASCII_SHIFT_IN
-	
-	/* 0x10 */	0x0,	// B_FUNCTION_KEY
-	/* 0x11 */	0x0,	// ASCII_XON
-	/* 0x12 */	0x0,	// B_DEVICE_CONTROL_2
-	/* 0x13 */	0x0,	// B_ASCII_XOFF	
-	/* 0x14 */	0x0,	// B_DEVICE_CONTROL_4	
-	/* 0x15 */	0x0,	// B_ASCII_NEGATIVE_ACK
-	/* 0x16 */	0x0,	// B_ASCII_SYNC_IDLE
-	/* 0x17 */	0x0,	// B_ASCII_END_TRANSMISSION_BLOCK
-	/* 0x18 */	0x0,	// B_ASCII_CANCEL
-	/* 0x19 */	0x0, 	// B_ASCII_END_MEDIUM
-	/* 0x1a */	0x0,	// B_SUBSTITUTE	
-	/* 0x1b */	0x01, 	// ESC 		(B_ESCAPE) 
-	/* 0x1c */	0x61,	// LEFT 	(B_LEFT_ARROW)	
-	/* 0x1d */	0x63,	// RIGHT	(B_RIGHT_ARROW)
-	/* 0x1e */	0x57,	// UP		(B_UP_ARRROW)
-	/* 0x1f */	0x62,	// DOWN		(B_DOWN_ARROW)
-	
-	/* 0x20 */	0x5e,	// SPACE	(B_SPACE)
-	/* 0x21 */	0x12,	// (1 key with shift)
-	/* 0x22 */	0x46,	// (' key with shift)
-	/* 0x23 */	0x14,	// # (3 key with shift)
-	/* 0x24 */	0x15,	// $ (4 key with shift)
-	/* 0x25 */	0x16,	// % (5 key with shift)
-	/* 0x26 */	0x18,	// & (7 key with shift)
-	/* 0x27 */	0x46,	// ' (single quote, same as 0x22, with shift)
-	/* 0x28 */	0x1b,	// ) (0 key with shift)
-	/* 0x29 */	0x1e,	// ( (9 key with shift)
-	/* 0x2a */	0x19,	// * (8 key with shift)
-	/* 0x2b */	0x1d,	// = (key with shift)
-	/* 0x2c */	0x53,	// ,
-	/* 0x2d */	0x1c,	// -
-	/* 0x2e */	0x54,	// .
-	/* 0x2f */	0x55,	// /
-	
-	/* 0x30 */	0x1b,	// 0
-	/* 0x31 */ 	0x12,	// 1
-	/* 0x32 */ 	0x13,	// 2
-	/* 0x33 */ 	0x14,	// 3
-	/* 0x34 */ 	0x15,	// 4
-	/* 0x35 */ 	0x16,	// 5
-	/* 0x36 */ 	0x17,	// 6
-	/* 0x37 */ 	0x18,	// 7
-	/* 0x38 */ 	0x19,	// 8
-	/* 0x39 */ 	0x1a,	// 9
-	/* 0x3a */ 	0x45,	// : (; key with shift)
-	/* 0x3b */ 	0x45,	// ;
-	/* 0x3c */ 	0x53,	// < (, key with shift)
-	/* 0x3d */ 	0x1d,	// =
-	/* 0x3e */ 	0x54,	// (. key with shift)
-	/* 0x3f */ 	0x55,	// (/ key with shift)
-	
-	/* 0x40 */	0x13, // ! (1 key with shift)
-	/* 0x41 */	0x3c, // A
-	/* 0x42 */	0x50, // B
-	/* 0x43 */	0x4e, // C
-	/* 0x44 */	0x3e, // D
-	/* 0x45 */	0x29, // E
-	/* 0x46 */	0x3f, // F
-	/* 0x47 */	0x40, // G
-	/* 0x48 */	0x41, // H
-	/* 0x49 */	0x2e, // I
-	/* 0x4a */	0x42, // J
-	/* 0x4b */	0x43, // K
-	/* 0x4c */	0x44, // L
-	/* 0x4d */	0x52, // M
-	/* 0x4e */	0x51, // N
-	/* 0x4f */	0x2f, // O
-	
-	/* 0x50 */	0x30, // P
-	/* 0x51 */	0x27, // Q
-	/* 0x52 */	0x2a, // R
-	/* 0x53 */	0x3d, // S
-	/* 0x54 */	0x2b, // T
-	/* 0x55 */	0x2d, // U
-	/* 0x56 */	0x4f, // V
-	/* 0x57 */	0x28, // W
-	/* 0x58 */	0x4d, // X
-	/* 0x59 */	0x2c, // Y
-	/* 0x5a */	0x4c, // Z
-	/* 0x5b */	0x31, // [
-	/* 0x5c */	0x33, // '\'
-	/* 0x5d */	0x32, // ]
-	/* 0x5e */	0x17, // ^ (6 key with shift)
-	/* 0x5f */	0x1c, // _ (- key with shift)
-	
-	/* 0x60 */	0x11, // `
-	/* 0x61 */	0x3c, // a
-	/* 0x62 */	0x50, // b
-	/* 0x63 */	0x4e, // c
-	/* 0x64 */	0x3e, // d
-	/* 0x65 */	0x29, // e
-	/* 0x66 */	0x3f, // f
-	/* 0x67 */	0x40, // g
-	/* 0x68 */	0x41, // h
-	/* 0x69 */	0x2e, // i
-	/* 0x6a */	0x42, // j
-	/* 0x6b */	0x43, // k
-	/* 0x6c */	0x44, // l
-	/* 0x6d */	0x52, // m
-	/* 0x6e */	0x51, // n
-	/* 0x6f */	0x2f, // o
-	
-	/* 0x70 */	0x30, // p
-	/* 0x71 */	0x27, // q
-	/* 0x72 */	0x2a, // r
-	/* 0x73 */	0x3d, // s
-	/* 0x74 */	0x2b, // t
-	/* 0x75 */	0x2d, // u
-	/* 0x76 */	0x4f, // v
-	/* 0x77 */	0x28, // w
-	/* 0x78 */	0x4d, // x
-	/* 0x79 */	0x2c, // y
-	/* 0x7a */	0x4c, // z
-	/* 0x7b */	0x31, // { ([ key with shift)
-	/* 0x7c */	0x33, // | (\ key with shift)
-	/* 0x7d */	0x32, // } (] key with shift)
-	/* 0x7e */	0x11, // ~ (` key with shift)
-	/* 0x7f */	0xe	  // DEL (B_DELETE)
-
-};
-#endif

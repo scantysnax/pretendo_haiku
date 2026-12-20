@@ -11,6 +11,9 @@
 #include "PretendoWindow.h"
 
 
+constexpr uint32 kCPUDisasmExecutionComplete = 'DSEX';
+
+
 // -----------------------------------------------------------------------------
 // CPUDisasmView
 //
@@ -29,6 +32,7 @@ class CPUDisasmView : public BView
 	virtual void Draw (BRect updateRect);
 	virtual void KeyDown (const char *bytes, int32 numBytes);
 	virtual void MouseDown (BPoint where);
+	virtual void MessageReceived (BMessage *message);
 	virtual void Pulse();
 	virtual void FrameResized (float width, float height);
 	
@@ -71,6 +75,7 @@ class CPUDisasmView : public BView
 	
 	private:
 	uint16 ReadVector (uint16 address) const;
+	uint16 GetDisplayPC() const;
 	void JumpToCurrentPC();
 	void JumpToVector (uint16 vectorAddress);
 	
