@@ -342,7 +342,7 @@ Cart::chr_mask() const
 //
 // Returns the volatile PRG-RAM size declared by the NES 2.0 cartridge header.
 //
-// NES 2.0 header byte 10 uses its lower nibble to encode volatile PRG RAM:
+// NES 2.0 header byte 10 uses its lower nybble to encode volatile PRG RAM:
 //
 //   0    = No volatile PRG RAM
 //   n>0  = 64 * 2^n bytes

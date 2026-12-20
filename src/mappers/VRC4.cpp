@@ -240,11 +240,11 @@ VRC4::write_a (uint_least16_t address, uint8_t value)
 //
 // Handles writes to the first two VRC4 CHR bank registers.
 //
-// Each 1 KB CHR bank number is assembled from separate low- and high-nibble
+// Each 1 KB CHR bank number is assembled from separate low- and high-nybble
 // writes and immediately applied to PPU ranges $0000-$03FF and $0400-$07FF.
 //
 // Parameters:
-//   address - CPU address selecting the CHR register nibble.
+//   address - CPU address selecting the CHR register nybble.
 //   value   - Low four bits of the CHR bank value.
 // -----------------------------------------------------------------------------
 void
@@ -279,11 +279,11 @@ VRC4::write_b (uint_least16_t address, uint8_t value)
 //
 // Handles writes to VRC4 CHR bank registers 2 and 3.
 //
-// Separate low- and high-nibble writes form the complete bank numbers mapped to
+// Separate low- and high-nybble writes form the complete bank numbers mapped to
 // PPU ranges $0800-$0BFF and $0C00-$0FFF.
 //
 // Parameters:
-//   address - CPU address selecting the CHR register nibble.
+//   address - CPU address selecting the CHR register nybble.
 //   value   - Low four bits of the CHR bank value.
 // -----------------------------------------------------------------------------
 void
@@ -318,11 +318,11 @@ VRC4::write_c (uint_least16_t address, uint8_t value)
 //
 // Handles writes to VRC4 CHR bank registers 4 and 5.
 //
-// Separate low- and high-nibble writes form the complete bank numbers mapped to
+// Separate low- and high-nybble writes form the complete bank numbers mapped to
 // PPU ranges $1000-$13FF and $1400-$17FF.
 //
 // Parameters:
-//   address - CPU address selecting the CHR register nibble.
+//   address - CPU address selecting the CHR register nybble.
 //   value   - Low four bits of the CHR bank value.
 // -----------------------------------------------------------------------------
 void
@@ -357,11 +357,11 @@ VRC4::write_d (uint_least16_t address, uint8_t value)
 //
 // Handles writes to VRC4 CHR bank registers 6 and 7.
 //
-// Separate low- and high-nibble writes form the complete bank numbers mapped to
+// Separate low- and high-nybble writes form the complete bank numbers mapped to
 // PPU ranges $1800-$1BFF and $1C00-$1FFF.
 //
 // Parameters:
-//   address - CPU address selecting the CHR register nibble.
+//   address - CPU address selecting the CHR register nybble.
 //   value   - Low four bits of the CHR bank value.
 // -----------------------------------------------------------------------------
 void
@@ -396,7 +396,7 @@ VRC4::write_e (uint_least16_t address, uint8_t value)
 //
 // Handles writes to the VRC4 IRQ registers.
 //
-// The first two registers load the low and high nibbles of the IRQ latch.
+// The first two registers load the low and high nybbles of the IRQ latch.
 // The control register clears any pending mapper IRQ, configures IRQ operation,
 // and reloads the counter and prescaler when IRQs are enabled. The acknowledge
 // register clears the active IRQ and optionally re-enables the IRQ counter.
@@ -504,7 +504,7 @@ VRC4::clock_irq()
 // Resolved PRG/CHR mappings and nametable mirroring are intentionally omitted
 // because they are already available through Mapper::debug_state(). The raw
 // VRC4 bank registers are retained here because they expose the mapper's
-// internal register state, including CHR values assembled by separate nibble
+// internal register state, including CHR values assembled by separate nybble
 // writes.
 //
 // Parameters:

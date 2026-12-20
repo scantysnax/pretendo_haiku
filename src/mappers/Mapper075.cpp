@@ -156,7 +156,7 @@ void Mapper75::write_c (uint_least16_t address, uint8_t value)
 //
 // Handles writes to the VRC1 $E000 register range.
 //
-// The low four bits update the low nibble of the 4 KB CHR bank mapped at
+// The low four bits update the low nybble of the 4 KB CHR bank mapped at
 // $0000-$0FFF.  The high bank bit is preserved from the $9000 control register.
 //
 // Parameters:
@@ -181,7 +181,7 @@ Mapper75::write_e (uint_least16_t address, uint8_t value)
 //
 // Handles writes to the VRC1 $F000 register range.
 //
-// The low four bits update the low nibble of the 4 KB CHR bank mapped at
+// The low four bits update the low nybble of the 4 KB CHR bank mapped at
 // $1000-$1FFF.  The high bank bit is preserved from the $9000 control register.
 //
 // Parameters:

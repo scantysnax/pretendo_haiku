@@ -130,7 +130,7 @@ VRC3::write_7 (uint_least16_t address, uint8_t value)
 //
 // Parameters:
 //   address - CPU address being written.
-//   value   - Value containing the IRQ latch nibble.
+//   value   - Value containing the IRQ latch nybble.
 //
 // Returns:
 //   Nothing.
@@ -154,7 +154,7 @@ VRC3::write_8 (uint_least16_t address, uint8_t value)
 //
 // Parameters:
 //   address - CPU address being written.
-//   value   - Value containing the IRQ latch nibble.
+//   value   - Value containing the IRQ latch nybble.
 //
 // Returns:
 //   Nothing.
@@ -178,7 +178,7 @@ VRC3::write_9 (uint_least16_t address, uint8_t value)
 //
 // Parameters:
 //   address - CPU address being written.
-//   value   - Value containing the IRQ latch nibble.
+//   value   - Value containing the IRQ latch nybble.
 //
 // Returns:
 //   Nothing.
@@ -202,7 +202,7 @@ VRC3::write_a (uint_least16_t address, uint8_t value)
 //
 // Parameters:
 //   address - CPU address being written.
-//   value   - Value containing the IRQ latch nibble.
+//   value   - Value containing the IRQ latch nybble.
 //
 // Returns:
 //   Nothing.

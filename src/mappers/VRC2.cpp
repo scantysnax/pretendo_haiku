@@ -210,13 +210,13 @@ VRC2::write_a (uint_least16_t address, uint8_t value)
 //
 // Handles writes to the first two VRC2 CHR bank registers.
 //
-// Each 1 KB CHR bank number is assembled from separate low- and high-nibble
+// Each 1 KB CHR bank number is assembled from separate low- and high-nybble
 // writes.  The raw register value is then shifted according to chr_shift_
 // before being mapped into PPU ranges $0000-$03FF and $0400-$07FF.
 //
 // Parameters:
-//   address - CPU address selecting the CHR register nibble.
-//   value   - Value containing the CHR bank nibble.
+//   address - CPU address selecting the CHR register nybble.
+//   value   - Value containing the CHR bank nybble.
 //
 // Returns:
 //   Nothing.
@@ -250,13 +250,13 @@ VRC2::write_b (uint_least16_t address, uint8_t value)
 //
 // Handles writes to VRC2 CHR bank registers 2 and 3.
 //
-// Each 1 KB CHR bank number is assembled from separate low- and high-nibble
+// Each 1 KB CHR bank number is assembled from separate low- and high-nybble
 // writes.  The raw register value is then shifted according to chr_shift_
 // before being mapped into PPU ranges $0800-$0BFF and $0C00-$0FFF.
 //
 // Parameters:
-//   address - CPU address selecting the CHR register nibble.
-//   value   - Value containing the CHR bank nibble.
+//   address - CPU address selecting the CHR register nybble.
+//   value   - Value containing the CHR bank nybble.
 //
 // Returns:
 //   Nothing.
@@ -290,13 +290,13 @@ VRC2::write_c (uint_least16_t address, uint8_t value)
 //
 // Handles writes to VRC2 CHR bank registers 4 and 5.
 //
-// Each 1 KB CHR bank number is assembled from separate low- and high-nibble
+// Each 1 KB CHR bank number is assembled from separate low- and high-nybble
 // writes.  The raw register value is then shifted according to chr_shift_
 // before being mapped into PPU ranges $1000-$13FF and $1400-$17FF.
 //
 // Parameters:
-//   address - CPU address selecting the CHR register nibble.
-//   value   - Value containing the CHR bank nibble.
+//   address - CPU address selecting the CHR register nybble.
+//   value   - Value containing the CHR bank nybble.
 //
 // Returns:
 //   Nothing.
@@ -330,13 +330,13 @@ VRC2::write_d (uint_least16_t address, uint8_t value)
 //
 // Handles writes to VRC2 CHR bank registers 6 and 7.
 //
-// Each 1 KB CHR bank number is assembled from separate low- and high-nibble
+// Each 1 KB CHR bank number is assembled from separate low- and high-nybble
 // writes.  The raw register value is then shifted according to chr_shift_
 // before being mapped into PPU ranges $1800-$1BFF and $1C00-$1FFF.
 //
 // Parameters:
-//   address - CPU address selecting the CHR register nibble.
-//   value   - Value containing the CHR bank nibble.
+//   address - CPU address selecting the CHR register nybble.
+//   value   - Value containing the CHR bank nybble.
 //
 // Returns:
 //   Nothing.
