@@ -119,6 +119,19 @@ void exec()
 
 // -----------------------------------------------------------------------------
 // CPU debugger state
+//
+// pc contains the actual CPU program counter, which may point to an operand
+// or another intermediate address while an instruction is executing.
+//
+// instruction_address identifies the starting address of the instruction
+// currently executing, or the upcoming instruction when positioned at an
+// instruction boundary.
+//
+// instruction_boundary identifies both ordinary cycle-zero boundaries and
+// pipelined opcode-fetch boundaries performed by relative branches.
+//
+// instruction contains the currently selected internal CPU opcode, including
+// internal interrupt and reset pseudo-opcodes.
 // -----------------------------------------------------------------------------
 
 struct cpu_state_t {
@@ -131,6 +144,9 @@ struct cpu_state_t {
 	uint16_t instruction;
 	int cycle;
 	uint64_t executed_cycles;
+
+	uint16_t instruction_address;
+	bool instruction_boundary;
 };
 
 
@@ -199,7 +215,16 @@ void debug_clear_instruction_trace();
 uint32_t debug_trace_count();
 uint32_t debug_trace_capacity();
 bool debug_trace_entry (uint32_t index, trace_entry_t &entry);
+uint32_t debug_copy_trace (trace_entry_t *entries, uint32_t capacity);
 void debug_clear_trace();
+
+
+// -----------------------------------------------------------------------------
+// Global debugger-stop control
+// -----------------------------------------------------------------------------
+
+void debug_set_breaks_enabled (bool enabled);
+bool debug_breaks_enabled();
 
 
 // -----------------------------------------------------------------------------
@@ -216,6 +241,8 @@ uint16_t debug_breakpoint_hit_address();
 void debug_clear_breakpoint_hit();
 void debug_skip_breakpoint_once();
 void debug_resume_past_breakpoint();
+void debug_prepare_instruction_step();
+
 uint32_t debug_breakpoint_hit_count (uint16_t address);
 void debug_clear_breakpoint_hit_counts();
 

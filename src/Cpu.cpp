@@ -133,6 +133,9 @@ int cycle_            = 0;
 bool sExecutedInstructionAddress[0x10000] = {};
 bool sExecuteBreakpointAddress[0x10000] = {};
 
+// Global debugger-stop enable state, independent of breakpoint definitions.
+bool sDebugBreaksEnabled = true;
+
 bool sDebugBreakpointHit = false;
 uint16_t sDebugBreakpointHitAddress = 0x0000;
 uint16_t sDebugCurrentInstructionAddress = 0x0000;
@@ -301,39 +304,40 @@ jam_handler()
 static void
 record_cpu_trace_entry (uint16_t address)
 {
-	trace_entry_t &entry = sCPUTraceEntries[sCPUTraceNext];
-	entry.cycle = executed_cycles_;
-	entry.pc = address;
-	entry.bytes[0] = nes::bus::debug_read_memory(address);
-	entry.bytes[1] = nes::bus::debug_read_memory(static_cast<uint16_t>(address + 1));
-	entry.bytes[2] = nes::bus::debug_read_memory(static_cast<uint16_t>(address + 2));
-	entry.length = 1;
-	entry.a = A;
-	entry.x = X;
-	entry.y = Y;
-	entry.s = S;
-	entry.p = P;
+        trace_entry_t &entry = sCPUTraceEntries[sCPUTraceNext];
 
-	/*
-	 * nmi_executing_ / irq_executing_ have already been resolved for this
-	 * CPU boundary before record_cpu_trace_entry() is called.
-	 *
-	 * NMI has priority in the CPU's interrupt-selection logic, so test it
-	 * first here as well.
-	 */
-	if (nmi_executing_) {
-		entry.interrupt = CPU_TRACE_INTERRUPT_NMI;
-	} else if (irq_executing_) {
-		entry.interrupt = CPU_TRACE_INTERRUPT_IRQ;
-	} else {
-		entry.interrupt = CPU_TRACE_INTERRUPT_NONE;
-	}
+        entry.cycle = executed_cycles_;
+        entry.pc = address;
+        entry.bytes[0] = nes::bus::debug_read_memory(address);
+        entry.bytes[1] = nes::bus::debug_read_memory(static_cast<uint16_t>(address + 1));
+        entry.bytes[2] = nes::bus::debug_read_memory(static_cast<uint16_t>(address + 2));
+        entry.length = 1;
+        entry.a = A;
+        entry.x = X;
+        entry.y = Y;
+        entry.s = S;
+        entry.p = P;
 
-	sCPUTraceNext = (sCPUTraceNext + 1) % CPU_TRACE_CAPACITY;
+        /*
+         * nmi_executing_ / irq_executing_ have already been resolved for this
+         * CPU boundary before record_cpu_trace_entry() is called.
+         *
+         * NMI has priority in the CPU's interrupt-selection logic, so test it
+         * first here as well.
+         */
+        if (nmi_executing_) {
+                entry.interrupt = CPU_TRACE_INTERRUPT_NMI;
+        } else if (irq_executing_) {
+                entry.interrupt = CPU_TRACE_INTERRUPT_IRQ;
+        } else {
+                entry.interrupt = CPU_TRACE_INTERRUPT_NONE;
+        }
 
-	if (sCPUTraceCount < CPU_TRACE_CAPACITY) {
-		sCPUTraceCount++;
-	}
+        sCPUTraceNext = (sCPUTraceNext + 1) % CPU_TRACE_CAPACITY;
+
+        if (sCPUTraceCount < CPU_TRACE_CAPACITY) {
+                sCPUTraceCount++;
+        }
 }
 
 
@@ -354,6 +358,13 @@ record_cpu_trace_entry (uint16_t address)
 //
 // The SP-threshold breakpoint remains a one-shot downward-crossing condition.
 //
+// Global debugger-stop suppression prevents stack break conditions from
+// triggering without changing their configuration or consuming the armed
+// state of the SP-threshold breakpoint.
+//
+// SP-threshold readiness tracking continues while debugger stops are
+// globally suppressed.
+//
 // Parameters:
 //   None.
 //
@@ -363,7 +374,8 @@ record_cpu_trace_entry (uint16_t address)
 static bool
 check_debug_stack_break()
 {
-	if (sDebugStackWrapBreakEnabled && sDebugHavePreviousBoundaryS) {
+	if (sDebugBreaksEnabled && sDebugStackWrapBreakEnabled
+			&& sDebugHavePreviousBoundaryS) {
 		const int32_t delta = static_cast<int32_t>(S) - static_cast<int32_t>(sDebugPreviousBoundaryS);
 		const bool largeTransition = (delta < -128) || (delta > 128);
 
@@ -394,6 +406,9 @@ check_debug_stack_break()
 
 	/*
 	 * Wait until S has first moved above the SP-break threshold.
+	 *
+	 * Continue readiness tracking even while debugger stops are
+	 * globally suppressed.
 	 */
 	if (sDebugStackSPBreakEnabled && sDebugStackSPBreakArmed && !sDebugStackSPBreakReady) {
 		if (S > sDebugStackSPBreakThreshold) {
@@ -405,11 +420,12 @@ check_debug_stack_break()
 
 	/*
 	 * Once ready, trigger only on a downward crossing through the
-	 * configured SP-break threshold.
+	 * configured SP-break threshold while debugger stops are enabled.
 	 */
-	if (sDebugStackSPBreakEnabled && sDebugStackSPBreakArmed && sDebugStackSPBreakReady
-		&& sDebugHavePreviousBoundaryS && sDebugPreviousBoundaryS > sDebugStackSPBreakThreshold
-		&& S <= sDebugStackSPBreakThreshold) {
+	if (sDebugBreaksEnabled && sDebugStackSPBreakEnabled
+			&& sDebugStackSPBreakArmed && sDebugStackSPBreakReady
+			&& sDebugHavePreviousBoundaryS && sDebugPreviousBoundaryS > sDebugStackSPBreakThreshold
+			&& S <= sDebugStackSPBreakThreshold) {
 		sDebugStackBreakOldS = sDebugPreviousBoundaryS;
 		sDebugStackBreakNewS = S;
 
@@ -567,6 +583,123 @@ cycle_0 (uint8_t next_op)
 
 
 #include "address_modes.h"
+
+// -----------------------------------------------------------------------------
+// branch_opcode_will_be_taken
+//
+// Evaluates the condition associated with a conditional branch instruction.
+//
+// Reuses the existing branch opcode implementations rather than duplicating
+// their processor-status flag tests.
+//
+// All eight branch condition implementations are side-effect-free.
+//
+// Parameters:
+//   opcode - Currently selected CPU opcode.
+//
+// Returns:
+//   true if the specified branch condition is satisfied;
+//   false otherwise.
+// -----------------------------------------------------------------------------
+static bool
+branch_opcode_will_be_taken (uint16_t opcode)
+{
+	switch (opcode) {
+		case 0x10:
+			return opcode_bpl::execute();
+
+		case 0x30:
+			return opcode_bmi::execute();
+
+		case 0x50:
+			return opcode_bvc::execute();
+
+		case 0x70:
+			return opcode_bvs::execute();
+
+		case 0x90:
+			return opcode_bcc::execute();
+
+		case 0xb0:
+			return opcode_bcs::execute();
+
+		case 0xd0:
+			return opcode_bne::execute();
+
+		case 0xf0:
+			return opcode_beq::execute();
+
+		default:
+			return false;
+	}
+}
+
+
+// -----------------------------------------------------------------------------
+// is_instruction_boundary
+//
+// Reports whether the CPU is positioned at the beginning of an instruction
+// or hardware interrupt sequence.
+//
+// Ordinary instructions expose their next opcode-fetch boundary through
+// cycle zero.
+//
+// Relative branches can pipeline the next opcode fetch without exposing
+// cycle zero to the outer CPU tick function:
+//
+//   Cycle 2 - Non-taken branch fall-through opcode fetch.
+//   Cycle 3 - Taken same-page branch target opcode fetch.
+//
+// Page-crossing branches complete normally and expose their subsequent
+// opcode-fetch boundary through cycle zero.
+//
+// This function only examines CPU execution state. It performs no bus
+// accesses and does not modify CPU registers, interrupt selection, DMA
+// arbitration, or instruction timing.
+//
+// Parameters:
+//   None.
+//
+// Returns:
+//   true if the upcoming CPU operation represents an instruction boundary;
+//   false otherwise.
+// -----------------------------------------------------------------------------
+static bool
+is_instruction_boundary()
+{
+	if (cycle_ == 0) {
+		return true;
+	}
+
+	if (cycle_ != 2 && cycle_ != 3) {
+		return false;
+	}
+
+	/*
+	 * All eight conditional branch opcodes have the same low
+	 * five opcode bits ($10).
+	 *
+	 * Exclude internal reset, NMI, and IRQ pseudo-opcodes.
+	 */
+	if (instruction_ > 0xff || (instruction_ & 0x1f) != 0x10) {
+		return false;
+	}
+
+	/*
+	 * A non-taken branch pipelines the following instruction
+	 * during relative addressing cycle 2.
+	 */
+	if (cycle_ == 2) {
+		return !branch_opcode_will_be_taken(instruction_);
+	}
+
+	/*
+	 * A taken branch pipelines its target instruction during
+	 * relative addressing cycle 3 only when no page crossing
+	 * is required.
+	 */
+	return new_pc_.hi == old_pc_.hi;
+}
 
 
 struct opcode_dispatch_entry_t {
@@ -1001,6 +1134,67 @@ dmc_dma_initial_phase()
 
 
 // -----------------------------------------------------------------------------
+// cpu_cycle_stalled_by_dma
+//
+// Reports whether DMA arbitration will prevent the CPU instruction
+// micro-cycle from executing during the upcoming clock cycle.
+//
+// Active sprite DMA always prevents normal CPU instruction execution.
+//
+// Pending DMC DMA permits CPU execution while waiting for its startup
+// delay, initial bus phase, or a haltable CPU read cycle. Once the CPU
+// has been halted, the remaining DMC DMA phases prevent normal CPU
+// instruction execution.
+//
+// This function mirrors the CPU-stall decisions in clock() without
+// modifying DMA state, performing bus accesses, advancing CPU timing,
+// or servicing either DMA mechanism.
+//
+// Used by instruction-boundary debugger processing so trace recording,
+// BreakPoint evaluation, and one-shot BreakPoint suppression occur only
+// when the CPU is permitted to execute.
+//
+// Parameters:
+//   None.
+//
+// Returns:
+//   true if DMA prevents CPU instruction execution during this cycle;
+//   false otherwise.
+// -----------------------------------------------------------------------------
+static bool
+cpu_cycle_stalled_by_dma()
+{
+        if (spr_dma_count_ != 0) {
+                return true;
+        }
+
+        switch (dmc_dma_state_) {
+                case dmc_dma_state::idle:
+                        return false;
+
+                case dmc_dma_state::pending:
+                        if (dmc_dma_delay_ != 0) {
+                                return false;
+                        }
+
+                        if (!dmc_dma_halt_attempted_
+                                        && !dmc_dma_initial_phase()) {
+                                return false;
+                        }
+
+                        return current_bus_cycle() != bus_cycle_type::write;
+
+                case dmc_dma_state::dummy:
+                case dmc_dma_state::align:
+                case dmc_dma_state::get:
+                        return true;
+        }
+
+        abort();
+}
+
+
+// -----------------------------------------------------------------------------
 // nes::cpu::clock
 //
 // Advances the CPU emulation by one clock cycle.
@@ -1215,7 +1409,23 @@ clock()
 // Advances the CPU by one emulated cycle.
 //
 // Performs instruction-boundary debugger checks and records instruction
-// traces before executing the next CPU cycle.
+// traces before executing the next CPU instruction cycle.
+//
+// Instruction boundaries include ordinary cycle-zero opcode fetches and
+// pipelined opcode fetches performed by relative branch instructions.
+//
+// DMA may prevent CPU execution while the CPU remains positioned at an
+// instruction boundary. Defer boundary BreakPoint evaluation, one-shot
+// BreakPoint suppression, stack-boundary history, and instruction trace
+// recording until DMA permits the CPU instruction cycle to execute.
+//
+// Preserve the existing instruction-address context for memory
+// watchpoints generated by DMA accesses at an instruction boundary.
+//
+// Execute BreakPoints are evaluated only when global debugger stops are
+// enabled. Instruction execution history, instruction-address tracking,
+// stack boundary history, and CPU trace recording remain independent of
+// the global debugger-stop enable state.
 //
 // Synchronizes the CPU with the APU and mapper after clocking, then
 // advances the CPU cycle counter.
@@ -1229,73 +1439,118 @@ clock()
 void
 tick()
 {
-	// ---------------------------------------------------------------------
-	// Existing instruction-boundary debugging and breakpoint logic.
-	// ---------------------------------------------------------------------
+        // ---------------------------------------------------------------------
+        // Instruction-boundary debugging and breakpoint logic.
+        //
+        // Recognize both ordinary cycle-zero boundaries and pipelined
+        // opcode-fetch boundaries belonging to relative branches.
+        // ---------------------------------------------------------------------
 
-	if (cycle_ == 0) {
-		if (sDebugBreakpointHit) {
-			return;
-		}
+        const bool instructionBoundary = is_instruction_boundary();
 
-		bool skipBreakChecks = false;
+        /*
+         * Preserve an existing debugger stop even when DMA owns the
+         * upcoming CPU cycle.
+         */
+        if (instructionBoundary && sDebugBreakpointHit) {
+                return;
+        }
 
-		if (sDebugSkipBreakpointOnce) {
-			sDebugSkipBreakpointOnce = false;
-			skipBreakChecks = true;
-		}
+        const bool stalledBoundary = instructionBoundary
+                        && cpu_cycle_stalled_by_dma();
 
-		if (!skipBreakChecks) {
-			if (check_debug_stack_break()) {
-				return;
-			}
+        if (stalledBoundary) {
+                /*
+                 * Preserve the existing instruction-address context
+                 * for memory watchpoints generated by DMA bus accesses.
+                 *
+                 * Do not record an instruction or consume breakpoint
+                 * suppression because the CPU will not execute its
+                 * instruction cycle yet.
+                 */
+                sDebugCurrentInstructionAddress = PC.raw;
+        } else if (instructionBoundary) {
+                bool skipBreakChecks = false;
 
-			if (sExecuteBreakpointAddress[PC.raw]) {
-				sDebugBreakpointHit = true;
-				sDebugBreakpointHitAddress = PC.raw;
-				sDebugBreakReason = DEBUG_BREAK_EXECUTE;
+                if (sDebugSkipBreakpointOnce) {
+                        sDebugSkipBreakpointOnce = false;
+                        skipBreakChecks = true;
+                }
 
-				sExecuteBreakpointHitCount[PC.raw]++;
+                if (!skipBreakChecks) {
+                        if (check_debug_stack_break()) {
+                                return;
+                        }
 
-				return;
-			}
-		}
+                        /*
+                         * Allow pending and executing CPU reset sequences to
+                         * progress without interruption by execute breakpoints.
+                         *
+                         * PC may still identify the pre-reset instruction until
+                         * the reset sequence loads the reset vector.
+                         *
+                         * Resume normal execute-breakpoint detection once the
+                         * reset sequence has completed.
+                         */
+                        if (sDebugBreaksEnabled && !rst_asserted_ && !rst_executing_
+                                        && sExecuteBreakpointAddress[PC.raw]) {
+                                sDebugBreakpointHit = true;
+                                sDebugBreakpointHitAddress = PC.raw;
+                                sDebugBreakReason = DEBUG_BREAK_EXECUTE;
 
-		/*
-		 * Preserve the starting address of the instruction that
-		 * is about to execute.
-		 *
-		 * PC may advance during opcode/address processing, but
-		 * memory watchpoints need the original instruction address.
-		 */
+                                sExecuteBreakpointHitCount[PC.raw]++;
 
-		sDebugCurrentInstructionAddress = PC.raw;
-		sDebugPreviousBoundaryS = S;
-		sDebugPreviousBoundaryWasInterrupt = nmi_executing_ || irq_executing_;
-		sDebugPreviousBoundaryOpcode = nes::bus::debug_read_memory(PC.raw);
-		sDebugHavePreviousBoundaryS = true;
-		sExecutedInstructionAddress[PC.raw] = true;
+                                return;
+                        }
+                }
 
-		record_cpu_trace_entry(PC.raw);
-	}
+                /*
+                 * Preserve the starting address of the instruction that
+                 * is about to execute.
+                 *
+                 * PC may advance during opcode/address processing, but
+                 * memory watchpoints need the original instruction address.
+                 */
 
-	// ---------------------------------------------------------------------
-	// Execute one CPU cycle.
-	// ---------------------------------------------------------------------
+                sDebugCurrentInstructionAddress = PC.raw;
+                sDebugPreviousBoundaryS = S;
+                sDebugPreviousBoundaryWasInterrupt = nmi_executing_ || irq_executing_;
+                sDebugPreviousBoundaryOpcode = nes::bus::debug_read_memory(PC.raw);
 
-	clock();
+                /*
+                 * Do not establish a valid stack-boundary baseline during CPU
+                 * reset execution. The reset sequence adjusts S without
+                 * performing ordinary stack operations.
+                 *
+                 * Excluding this boundary prevents reset-related SP transitions
+                 * from triggering stack-wrap or SP-threshold breakpoints.
+                 *
+                 * IRQ and NMI entry remain eligible for stack-break detection.
+                 */
+                sDebugHavePreviousBoundaryS = !rst_executing_;
 
-	// ---------------------------------------------------------------------
-	// Preserve the existing CPU/APU/mapper synchronization.
-	// ---------------------------------------------------------------------
+                sExecutedInstructionAddress[PC.raw] = true;
 
-	sync_handler();
+                record_cpu_trace_entry(PC.raw);
+        }
 
-	// ---------------------------------------------------------------------
-	// Advance the CPU cycle counter.
-	// ---------------------------------------------------------------------
+        // ---------------------------------------------------------------------
+        // Execute one CPU cycle.
+        // ---------------------------------------------------------------------
 
-	++executed_cycles_;
+        clock();
+
+        // ---------------------------------------------------------------------
+        // Preserve the existing CPU/APU/mapper synchronization.
+        // ---------------------------------------------------------------------
+
+        sync_handler();
+
+        // ---------------------------------------------------------------------
+        // Advance the CPU cycle counter.
+        // ---------------------------------------------------------------------
+
+        ++executed_cycles_;
 }
 
 
@@ -1326,6 +1581,9 @@ nmi()
 // Requests a CPU reset and resets debugger state that depends on observing
 // consecutive instruction boundaries.
 //
+// Discards any latched breakpoint hit and pending one-shot breakpoint
+// suppression so pre-reset execution state cannot affect post-reset execution.
+//
 // Stack-break configuration itself is preserved across reset.  Boundary-history
 // state used by SP-threshold and stack-wrap detection is cleared so stale
 // pre-reset CPU state cannot participate in a later breakpoint decision.
@@ -1333,6 +1591,9 @@ nmi()
 // If the SP-threshold breakpoint is enabled, it is rearmed but starts in the
 // not-ready state.  The CPU must subsequently observe S above the threshold
 // before a later downward crossing may trigger it.
+//
+// Configured breakpoints, watchpoints, accumulated hit counters, and the
+// global debugger-stop enable state are preserved.
 //
 // Parameters:
 //   None.
@@ -1352,6 +1613,13 @@ reset()
 
 	// Discard the previously sampled IRQ input on reset.
 	irq_sampled_ = false;
+
+	/*
+	 * Discard any debugger stop and pending one-shot suppression
+	 * associated with pre-reset execution.
+	 */
+	debug_clear_breakpoint_hit();
+	sDebugSkipBreakpointOnce = false;
 
 	/*
 	 * Discard instruction-boundary history used by stack break detection.
@@ -1617,6 +1885,18 @@ cycle_count()
 // Captures the current CPU register, instruction, cycle, and execution-count
 // state for debugger inspection.
 //
+// The raw program counter is preserved independently of the effective
+// instruction address used by debugger disassembly and instruction context
+// presentation.
+//
+// At an instruction boundary, the upcoming instruction address is the
+// current program counter. During instruction execution, the instruction
+// starting address is obtained from the existing debugger instruction-address
+// tracking state.
+//
+// The unified instruction-boundary predicate recognizes both ordinary
+// cycle-zero boundaries and pipelined relative branch boundaries.
+//
 // Parameters:
 //   None.
 //
@@ -1638,6 +1918,12 @@ debug_state()
 	state.cycle = cycle_;
 	state.executed_cycles = executed_cycles_;
 
+	state.instruction_boundary = is_instruction_boundary();
+
+	state.instruction_address = state.instruction_boundary
+			? state.pc
+			: sDebugCurrentInstructionAddress;
+
 	return state;
 }
 
@@ -1647,16 +1933,26 @@ debug_state()
 //
 // Reports whether the CPU is currently positioned at an instruction boundary.
 //
+// Recognizes both ordinary cycle-zero opcode-fetch boundaries and pipelined
+// opcode-fetch boundaries performed by relative branch instructions.
+//
+// Uses the same boundary predicate as the CPU instruction-boundary debugger
+// processing in tick(), ensuring consistent boundary recognition for
+// instruction stepping, breakpoint handling, and CPU status presentation.
+//
+// This function does not modify CPU execution state or perform bus accesses.
+//
 // Parameters:
 //   None.
 //
 // Returns:
-//   true when the CPU is at cycle zero of an instruction.
+//   true if the upcoming CPU operation represents an instruction boundary;
+//   false otherwise.
 // -----------------------------------------------------------------------------
 bool
 debug_instruction_boundary()
 {
-	return cycle_ == 0;
+	return is_instruction_boundary();
 }
 
 
@@ -1865,6 +2161,61 @@ debug_clear_breakpoint_hit()
 
 
 // -----------------------------------------------------------------------------
+// nes::cpu::debug_set_breaks_enabled
+//
+// Controls whether configured debugger break conditions may suspend CPU
+// execution.
+//
+// Disabling debugger stops clears any currently latched breakpoint hit and
+// pending one-shot breakpoint suppression. Configured execute BreakPoints,
+// memory watchpoints, stack BreakPoints, and accumulated hit counters are
+// preserved.
+//
+// Instruction tracing and debugger execution history remain independent of
+// the global debugger-stop enable state.
+//
+// The caller must synchronize changes to this state with CPU execution.
+//
+// Parameters:
+//   enabled - true to allow debugger stops; false to suppress them.
+//
+// Returns:
+//   Nothing.
+// -----------------------------------------------------------------------------
+void
+debug_set_breaks_enabled (bool enabled)
+{
+	sDebugBreaksEnabled = enabled;
+
+	if (!enabled) {
+		debug_clear_breakpoint_hit();
+		sDebugSkipBreakpointOnce = false;
+	}
+}
+
+
+// -----------------------------------------------------------------------------
+// nes::cpu::debug_breaks_enabled
+//
+// Returns whether configured debugger break conditions are currently allowed
+// to suspend CPU execution.
+//
+// The caller must synchronize access to this state with CPU execution.
+//
+// Parameters:
+//   None.
+//
+// Returns:
+//   true if debugger stops are enabled.
+// -----------------------------------------------------------------------------
+bool
+debug_breaks_enabled()
+{
+	return sDebugBreaksEnabled;
+}
+
+
+// -----------------------------------------------------------------------------
 // nes::cpu::debug_skip_breakpoint_once
 //
 // Skips execute-breakpoint checking for the next instruction boundary.  This is
@@ -1941,6 +2292,44 @@ debug_resume_past_breakpoint()
 	}
 
 	debug_clear_breakpoint_hit();
+}
+
+
+// -----------------------------------------------------------------------------
+// nes::cpu::debug_prepare_instruction_step
+//
+// Prepares the CPU for debugger-controlled single-instruction stepping.
+//
+// An explicit instruction-step request must be able to execute the instruction
+// at the current boundary even when an execute BreakPoint is configured at
+// that address but has not yet been latched.
+//
+// Existing latched debugger stops are released using the reason-aware resume
+// mechanism. If no debugger stop is latched, suppress boundary BreakPoint
+// checks once when the CPU is positioned at an instruction boundary.
+//
+// When stepping from the middle of an instruction, do not suppress checks at
+// the following instruction boundary.
+//
+// Memory READ/WRITE watchpoints remain active during instruction execution.
+//
+// Parameters:
+//   None.
+//
+// Returns:
+//   Nothing.
+// -----------------------------------------------------------------------------
+void
+debug_prepare_instruction_step()
+{
+	if (sDebugBreakpointHit) {
+		debug_resume_past_breakpoint();
+		return;
+	}
+
+	if (is_instruction_boundary()) {
+		debug_skip_breakpoint_once();
+	}
 }
 
 
@@ -2049,6 +2438,83 @@ debug_trace_entry (uint32_t index, trace_entry_t &entry)
 
 	entry = sCPUTraceEntries[physicalIndex];
 	return true;
+}
+
+
+// -----------------------------------------------------------------------------
+// nes::cpu::debug_copy_trace
+//
+// Copies retained CPU execution trace entries into a caller-supplied buffer
+// in chronological order, from oldest to newest.
+//
+// If the destination capacity is smaller than the number of retained entries,
+// only the most recent entries that fit in the destination are copied.
+//
+// The chronological starting position is calculated once before copying,
+// avoiding repeated resolution of the circular buffer's physical indices.
+//
+// The caller must prevent concurrent CPU trace recording and clearing
+// throughout this operation. This function does not acquire a mutex or
+// otherwise synchronize access to the emulation core.
+//
+// No memory allocation, instruction decoding, or modification of the CPU
+// execution trace is performed.
+//
+// Parameters:
+//   entries  - Destination buffer receiving chronological trace entries.
+//   capacity - Maximum number of entries that the destination can hold.
+//
+// Returns:
+//   Number of trace entries copied into the destination buffer.
+// -----------------------------------------------------------------------------
+uint32_t
+debug_copy_trace (trace_entry_t *entries, uint32_t capacity)
+{
+	if (!entries || capacity == 0) {
+		return 0;
+	}
+
+	const uint32_t count = sCPUTraceCount;
+
+	if (count == 0) {
+		return 0;
+	}
+
+	const uint32_t copyCount = (count < capacity) ? count : capacity;
+
+	/*
+	 * Before the circular buffer becomes full, the oldest retained
+	 * entry is at physical index zero.
+	 *
+	 * Once the buffer is full, sCPUTraceNext identifies both the next
+	 * overwrite position and the oldest retained trace entry.
+	 */
+	const uint32_t oldestIndex = (count < CPU_TRACE_CAPACITY)
+								? 0 : sCPUTraceNext;
+
+	/*
+	 * When the destination cannot hold the complete retained trace,
+	 * skip the oldest entries and preserve the newest history.
+	 */
+	const uint32_t skipCount = count - copyCount;
+
+	uint32_t physicalIndex = (oldestIndex + skipCount) % CPU_TRACE_CAPACITY;
+
+	/*
+	 * Copy the selected entries in chronological order, wrapping at
+	 * the end of the circular trace buffer as necessary.
+	 */
+	for (uint32_t i = 0; i < copyCount; i++) {
+		entries[i] = sCPUTraceEntries[physicalIndex];
+
+		physicalIndex++;
+
+		if (physicalIndex == CPU_TRACE_CAPACITY) {
+			physicalIndex = 0;
+		}
+	}
+
+	return copyCount;
 }
 
 
@@ -2520,9 +2986,12 @@ debug_clear_all_write_watchpoint_hit_counts()
 
 
 // -----------------------------------------------------------------------------
-// debug_check_memory_read
+// nes::cpu::debug_check_memory_read
 //
 // Checks whether a CPU memory READ should trigger a debugger watchpoint.
+//
+// When global debugger stops are disabled, return without modifying the
+// watchpoint hit counter or debugger break state.
 //
 // If a READ watchpoint exists for the supplied address, its hit counter is
 // incremented and the debugger break state is updated.
@@ -2539,7 +3008,7 @@ debug_clear_all_write_watchpoint_hit_counts()
 void
 debug_check_memory_read (uint16_t address)
 {
-	if (!sDebugReadWatchpointAddress[address]) {
+	if (!sDebugBreaksEnabled || !sDebugReadWatchpointAddress[address]) {
 		return;
 	}
 
@@ -2553,9 +3022,12 @@ debug_check_memory_read (uint16_t address)
 
 
 // -----------------------------------------------------------------------------
-// debug_check_memory_write
+// nes::cpu::debug_check_memory_write
 //
 // Checks whether a CPU memory WRITE should trigger a debugger watchpoint.
+//
+// When global debugger stops are disabled, return without modifying the
+// watchpoint hit counter or debugger break state.
 //
 // If a WRITE watchpoint exists for the supplied address, its hit counter is
 // incremented and the debugger break state is updated.
@@ -2572,7 +3044,7 @@ debug_check_memory_read (uint16_t address)
 void
 debug_check_memory_write (uint16_t address)
 {
-	if (!sDebugWriteWatchpointAddress[address]) {
+	if (!sDebugBreaksEnabled || !sDebugWriteWatchpointAddress[address]) {
 		return;
 	}
 

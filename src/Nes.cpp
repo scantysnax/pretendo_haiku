@@ -114,8 +114,7 @@ run_frame(FrameOutput *output)
          * used for prerender immediately after a PPU reset.
          */
         if (scanline == 0 || scanline == 262) {
-            if (!nes::ppu::execute_scanline(
-                    nes::ppu::scanline_prerender{})) {
+            if (!nes::ppu::execute_scanline(nes::ppu::scanline_prerender{})) {
                 return false;
             }
 
@@ -131,8 +130,7 @@ run_frame(FrameOutput *output)
         if (scanline >= 1 && scanline <= 240) {
             uint32_t *buffer = frame_scanline_buffer();
 
-            if (!nes::ppu::execute_scanline(
-                    nes::ppu::scanline_render(buffer))) {
+            if (!nes::ppu::execute_scanline(nes::ppu::scanline_render(buffer))) {
                 return false;
             }
 
@@ -144,8 +142,7 @@ run_frame(FrameOutput *output)
          * Scanline 241 is post-render.
          */
         if (scanline == 241) {
-            if (!nes::ppu::execute_scanline(
-                    nes::ppu::scanline_postrender{})) {
+            if (!nes::ppu::execute_scanline(nes::ppu::scanline_postrender{})) {
                 return false;
             }
 
@@ -156,8 +153,7 @@ run_frame(FrameOutput *output)
          * Scanlines 242..261 are the vblank period.
          */
         if (scanline >= 242 && scanline <= 261) {
-            if (!nes::ppu::execute_scanline(
-                    nes::ppu::scanline_vblank{})) {
+            if (!nes::ppu::execute_scanline(nes::ppu::scanline_vblank{})) {
                 return false;
             }
 
@@ -184,9 +180,18 @@ run_frame(FrameOutput *output)
 // -----------------------------------------------------------------------------
 // nes::debug_step_instruction
 //
-// Advances the emulator until one CPU instruction has completed.  The stepping
-// path runs through the PPU dot scheduler so CPU, PPU, APU, DMA, mapper sync,
-// NMI timing, and PPU write logging stay synchronized.
+// Advances the emulator until one CPU instruction has completed or a new
+// debugger stop has been latched.
+//
+// The stepping path runs through the PPU dot scheduler so CPU, PPU, APU,
+// DMA, mapper sync, NMI timing, and PPU write logging stay synchronized.
+//
+// Instruction completion is detected using the CPU's unified instruction
+// boundary predicate, including pipelined relative branch boundaries.
+//
+// If a BreakPoint or memory watchpoint is encountered during stepping,
+// terminate immediately and preserve the latched debugger stop. The PPU
+// scheduler retains any pending CPU slot for subsequent execution.
 //
 // Parameters:
 //   None.
@@ -206,6 +211,10 @@ debug_step_instruction()
 	for (int32_t safety = 0; safety < 200000; safety++) {
 		nes::ppu::debug_step_dot();
 
+		if (nes::cpu::debug_breakpoint_hit()) {
+			return;
+		}
+
 		if (!nes::cpu::debug_instruction_boundary()) {
 			leftInstructionBoundary = true;
 		} else if (leftInstructionBoundary) {
@@ -218,9 +227,15 @@ debug_step_instruction()
 // -----------------------------------------------------------------------------
 // nes::debug_step_frame
 //
-// Advances the emulator by one PPU frame while the debugger is paused.  The
-// stepping path runs through the PPU dot scheduler so CPU, PPU, APU, DMA,
-// mapper sync, NMI timing, and PPU write logging stay synchronized.
+// Advances the emulator by one PPU frame while the debugger is paused,
+// unless a new debugger stop is encountered first.
+//
+// The stepping path runs through the PPU dot scheduler so CPU, PPU, APU,
+// DMA, mapper sync, NMI timing, and PPU write logging stay synchronized.
+//
+// If a BreakPoint or memory watchpoint is encountered during frame stepping,
+// terminate immediately and preserve the latched debugger stop. The PPU
+// scheduler retains any pending CPU slot for subsequent execution.
 //
 // Parameters:
 //   None.
@@ -239,6 +254,10 @@ debug_step_frame()
 
 	for (int32_t safety = 0; safety < 2000000; safety++) {
 		nes::ppu::debug_step_dot();
+
+		if (nes::cpu::debug_breakpoint_hit()) {
+			return;
+		}
 
 		if (nes::ppu::frame_counter() != startFrame) {
 			return;
