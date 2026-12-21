@@ -1,4 +1,10 @@
 
+#include <Messenger.h>
+
+#include <cstring>
+#include <type_traits>
+#include <vector>
+
 #include "StackView.h"
 
 
@@ -482,6 +488,30 @@ StackView::Pulse()
 	}
 
 	Invalidate();
+}
+
+
+// -----------------------------------------------------------------------------
+// StackView::MessageReceived
+//
+// Receives asynchronous CPU trace snapshot replies from the main emulator
+// window. All other messages are passed to the normal BView handler.
+//
+// Parameters:
+//   message - Incoming view message.
+//
+// Returns:
+//   Nothing.
+// -----------------------------------------------------------------------------
+void
+StackView::MessageReceived (BMessage *message)
+{
+	if (message->what == PretendoWindow::messages::DEBUG_CPU_TRACE_SNAPSHOT) {
+		HandleTraceSnapshot(message);
+		return;
+	}
+
+	BView::MessageReceived(message);
 }
 
 
@@ -1240,6 +1270,11 @@ StackView::DrawPossibleCallStackPanel()
 // retained interrupt so the recent-interrupt state is always visible and easy
 // to verify.
 //
+// If chronological trace continuity has been lost, the panel distinguishes
+// an incomplete tracked execution stack from an empty tracked execution stack.
+// The footer identifies partially reconstructed execution stacks so missing
+// history is not mistaken for a complete record of active frames.
+//
 // Parameters:
 //   None.
 //
@@ -1275,7 +1310,7 @@ StackView::DrawTrackedCallStackPanel()
 		switch (fRecentInterrupt.type) {
 			case TRACKED_CALL_FRAME_IRQ:
 				interruptName = "IRQ";
-				
+
 				SetHighColor(155, 85, 45);
 				break;
 
@@ -1300,10 +1335,13 @@ StackView::DrawTrackedCallStackPanel()
 
 		BString recentText;
 
-		recentText.SetToFormat("Recent interrupt: %s $%04X -> $%04X", interruptName, 
-							   fRecentInterrupt.sourceAddress, fRecentInterrupt.targetAddress);
-		DrawString(recentText.String(),
-			BPoint(x, y));
+		recentText.SetToFormat(
+			"Recent interrupt: %s $%04X -> $%04X",
+			interruptName,
+			fRecentInterrupt.sourceAddress,
+			fRecentInterrupt.targetAddress);
+
+		DrawString(recentText.String(), BPoint(x, y));
 	} else {
 		SetHighColor(115, 115, 115);
 		DrawString("Recent interrupt: none", BPoint(x, y));
@@ -1313,16 +1351,28 @@ StackView::DrawTrackedCallStackPanel()
 
 	/*
 	 * Active tracked execution frames.
+	 *
+	 * Distinguish an incomplete execution history from a tracked
+	 * execution stack containing no active frames.
 	 */
 	if (fTrackedCallStackCount <= 0) {
-		SetHighColor(90, 90, 90);
-		DrawString("No active tracked calls or interrupts.", BPoint(x, y));
+		if (fTraceTrackingIncomplete) {
+			SetHighColor(170, 100, 30);
+			DrawString("No confirmed active frames (incomplete trace).",
+				BPoint(x, y));
+		} else {
+			SetHighColor(90, 90, 90);
+			DrawString("No active tracked calls or interrupts.",
+				BPoint(x, y));
+		}
 	} else {
 		/*
 		 * One panel line is now permanently occupied by the recent-
 		 * interrupt status, so reserve one fewer line for frames.
 		 */
-		const int32 visibleFrameLines = kVisibleBottomPanelLines > 1 ? kVisibleBottomPanelLines - 1 : 1;
+		const int32 visibleFrameLines = kVisibleBottomPanelLines > 1
+			? kVisibleBottomPanelLines - 1 : 1;
+
 		int32 firstIndex = 0;
 
 		if (fTrackedCallStackCount > visibleFrameLines) {
@@ -1389,15 +1439,28 @@ StackView::DrawTrackedCallStackPanel()
 
 			BString text;
 
-			if (frame.type == TRACKED_CALL_FRAME_JSR || frame.type == TRACKED_CALL_FRAME_BRK) {
-				text.SetToFormat("%c%02ld  %s $%04X -> $%04X  return $%04X  S:$%02X->$%02X",
-								isTopFrame ? '>' : ' ', static_cast<long>(index), frameName, frame.callSiteAddress,
-								frame.targetAddress, frame.resumeAddress, frame.stackPointerBeforeCall,
-								frame.stackPointerAfterCall);
+			if (frame.type == TRACKED_CALL_FRAME_JSR
+				|| frame.type == TRACKED_CALL_FRAME_BRK) {
+				text.SetToFormat(
+					"%c%02ld  %s $%04X -> $%04X  return $%04X  S:$%02X->$%02X",
+					isTopFrame ? '>' : ' ',
+					static_cast<long>(index),
+					frameName,
+					frame.callSiteAddress,
+					frame.targetAddress,
+					frame.resumeAddress,
+					frame.stackPointerBeforeCall,
+					frame.stackPointerAfterCall);
 			} else {
-				text.SetToFormat("%c%02ld  %s $%04X -> $%04X  S:$%02X->$%02X", isTopFrame ? '>' : ' ',
-					 			static_cast<long>(index), frameName, frame.callSiteAddress, frame.targetAddress,
-								frame.stackPointerBeforeCall, frame.stackPointerAfterCall);
+				text.SetToFormat(
+					"%c%02ld  %s $%04X -> $%04X  S:$%02X->$%02X",
+					isTopFrame ? '>' : ' ',
+					static_cast<long>(index),
+					frameName,
+					frame.callSiteAddress,
+					frame.targetAddress,
+					frame.stackPointerBeforeCall,
+					frame.stackPointerAfterCall);
 			}
 
 			DrawString(text.String(), BPoint(x, y));
@@ -1410,8 +1473,17 @@ StackView::DrawTrackedCallStackPanel()
 
 	SetHighColor(100, 100, 100);
 
+	/*
+	 * Identify partially reconstructed execution stacks without
+	 * changing the active tracked frame count.
+	 */
 	BString footer;
-	footer.SetToFormat("Active:%ld   T selected   K possible   H history", static_cast<long>(fTrackedCallStackCount));
+
+	footer.SetToFormat(
+		"Active:%ld%s   T selected   K possible   H history",
+		static_cast<long>(fTrackedCallStackCount),
+		fTraceTrackingIncomplete ? " (partial)" : "");
+
 	DrawString(footer.String(), BPoint(panel.left + 10.0f, panel.bottom - 8.0f));
 }
 
@@ -1461,17 +1533,17 @@ StackView::DrawNoROMMessage (BRect panel)
 //
 // Captures all 256 stack-page bytes together with the current CPU stack pointer.
 //
-// Before capturing the new snapshot, the CPU trace is checked for an execution-
-// epoch restart. If the CPU cycle counter has gone backwards, StackView treats
-// that as a CPU reset and clears all run-specific debugger state before
-// establishing the new snapshot.
+// Instruction-aware stack history is updated asynchronously using a
+// synchronized CPU trace snapshot requested from the main emulator
+// window. Observed execution-epoch restarts are handled when the
+// snapshot reply is received.
 //
 // The captured S value belongs to the same debugger refresh as fBytes[] and is
 // subsequently used for SP highlighting, used/free calculations, selection,
 // warnings, and heuristic call-stack scanning.
 //
 // The function also records changed bytes, rebuilds the retained heuristic call
-// stack, updates stack high-water information, processes instruction-aware stack
+// stack, updates stack high-water information, requests instruction-aware stack
 // history, and maintains stack-wrap warnings.
 //
 // Parameters:
@@ -1485,28 +1557,6 @@ StackView::CaptureStackSnapshot()
 {
 	static const uint8 kChangeHoldFrames = 8;
 	static const uint8 kWrapWarningHoldFrames = 60;
-
-	/*
-	 * Detect a CPU reset or other execution-epoch restart before capturing
-	 * any new stack state.
-	 *
-	 * The CPU cycle counter restarts when the CPU is reset. If StackView has
-	 * already processed a later trace cycle, the current trace belongs to a
-	 * new CPU run.
-	 */
-	if (fHaveProcessedTraceCycle) {
-		const uint32 traceCount = nes::cpu::debug_trace_count();
-
-		if (traceCount > 0) {
-			nes::cpu::trace_entry_t newestEntry;
-
-			if (nes::cpu::debug_trace_entry(traceCount - 1,newestEntry)) {
-				if (newestEntry.cycle < fLastProcessedTraceCycle) {
-					ResetDebuggerState();
-				}
-			}
-		}
-	}
 
 	/*
 	 * Remember whether a valid snapshot existed before this capture.
@@ -1580,9 +1630,10 @@ StackView::CaptureStackSnapshot()
 	fCallStackCandidateCount = BuildPossibleCallStack(fCallStackCandidates, kCallStackCandidateCapacity);
 
 	/*
-	 * Process newly available instruction and interrupt stack activity.
+	 * Request a synchronized chronological CPU trace snapshot for
+	 * instruction and interrupt stack activity tracking.
 	 */
-	CaptureInstructionStackHistory();
+	RequestTraceSnapshot();
 
 	/*
 	 * Detect stack-pointer wrapping.
@@ -1625,6 +1676,13 @@ StackView::CaptureStackSnapshot()
 // call-stack candidates, tracked execution frames, and recent-interrupt state
 // are reset.
 //
+// Trace continuity and incomplete-tracking state are reset so the next
+// observation can establish a new chronological baseline.
+//
+// Outstanding asynchronous CPU trace snapshot requests are invalidated so
+// obsolete replies cannot restore execution history belonging to an earlier
+// debugger state.
+//
 // Parameters:
 //   None.
 //
@@ -1634,6 +1692,12 @@ StackView::CaptureStackSnapshot()
 void
 StackView::ResetDebuggerState()
 {
+	/*
+	 * Reject any outstanding trace snapshot belonging to the
+	 * previous debugger state.
+	 */
+	ResetTraceSnapshotState();
+
 	fHaveSnapshot = false;
 	fSnapshotStackPointer = 0xff;
 
@@ -1670,10 +1734,13 @@ StackView::ResetDebuggerState()
 	fCallStackCandidateCount = 0;
 	ClearTrackedCallStack();
 	fRecentInterrupt = recent_interrupt_info_t();
+
 	fHasSelectedAddress = false;
 	fSelectedAddress = 0x1ff;
-	fHaveProcessedTraceCycle = false;
-	fLastProcessedTraceCycle = 0;
+
+	fHaveTraceCursor = false;
+	fNextTraceCycle = 0;
+	fTraceTrackingIncomplete = false;
 }
 
 
@@ -2355,27 +2422,17 @@ StackView::UpdateStackHighWater(uint8 sp)
 
 
 // -----------------------------------------------------------------------------
-// StackView::CaptureInstructionStackHistory
+// StackView::RequestTraceSnapshot
 //
-// Examines newly retained CPU trace entries and records instruction-driven
-// stack activity, interrupt-entry stack frames, and active execution-stack
-// transitions.
+// Requests a coherent chronological CPU trace snapshot from the main
+// emulator window.
 //
-// Each trace entry represents CPU state at the start of its instruction:
+// Requests are asynchronous so StackView does not wait for the main
+// window while holding its own looper lock. Only one request is normally
+// outstanding at a time.
 //
-//   entry[i]     = state before instruction i
-//   entry[i + 1] = state after instruction i and any interrupt taken before
-//                  the following instruction begins.
-//
-// CPU execution-epoch changes are detected by CaptureStackSnapshot() before
-// stack state is captured, so this function only processes trace transitions
-// belonging to the current CPU run.
-//
-// The execution tracker observes:
-//   JSR -> push subroutine frame
-//   RTS -> remove matching subroutine frame
-//   IRQ/NMI/BRK -> push interrupt frame
-//   RTI -> remove matching interrupt frame
+// Delayed replies from abandoned requests are rejected using the request
+// identifier.
 //
 // Parameters:
 //   None.
@@ -2384,37 +2441,299 @@ StackView::UpdateStackHighWater(uint8 sp)
 //   Nothing.
 // -----------------------------------------------------------------------------
 void
-StackView::CaptureInstructionStackHistory()
+StackView::RequestTraceSnapshot()
 {
-	const uint32 traceCount = nes::cpu::debug_trace_count();
+	static const bigtime_t kRequestTimeout = 3000000;
 
-	if (traceCount < 2) {
+	if (!fParent || !Window()) {
 		return;
 	}
 
-	for (uint32 i = 0; i + 1 < traceCount; i++) {
-		nes::cpu::trace_entry_t entry;
-		nes::cpu::trace_entry_t nextEntry;
+	const bigtime_t now = system_time();
 
-		if (!nes::cpu::debug_trace_entry(i, entry)) {
-			continue;
+	if (fTraceRequestPending) {
+		if (now - fTraceRequestTime < kRequestTimeout) {
+			return;
 		}
 
-		if (!nes::cpu::debug_trace_entry(i + 1, nextEntry)) {
-			continue;
+		fTraceRequestPending = false;
+	}
+
+	BMessenger target(fParent);
+	BMessenger replyTo(this);
+
+	if (!target.IsValid() || !replyTo.IsValid()) {
+		return;
+	}
+
+	++fTraceRequestID;
+
+	BMessage request(PretendoWindow::messages::DEBUG_REQUEST_CPU_TRACE);
+
+	if (request.AddMessenger("reply_to", replyTo) != B_OK) {
+		return;
+	}
+
+	if (request.AddInt64("request_id", fTraceRequestID) != B_OK) {
+		return;
+	}
+
+	if (target.SendMessage(&request,
+		static_cast<BHandler *>(nullptr), 0) != B_OK) {
+		return;
+	}
+
+	fTraceRequestPending = true;
+	fTraceRequestTime = now;
+}
+
+
+// -----------------------------------------------------------------------------
+// StackView::HandleTraceSnapshot
+//
+// Receives a synchronized chronological CPU trace snapshot acquired by
+// the main emulator window.
+//
+// Obsolete requests, failed acquisitions, invalid entry counts, and
+// malformed binary payloads are rejected before processing any stack
+// transitions.
+//
+// Trace entries are copied into properly aligned local storage before
+// being interpreted.
+//
+// Empty snapshots are passed to the trace processor so previously
+// retained tracking state can be invalidated when necessary.
+//
+// A backwards trace cycle count indicates an observed execution-epoch
+// restart and resets run-specific StackView state.
+//
+// Parameters:
+//   message - Incoming CPU trace snapshot reply.
+//
+// Returns:
+//   Nothing.
+// -----------------------------------------------------------------------------
+void
+StackView::HandleTraceSnapshot (BMessage *message)
+{
+	static_assert(
+		std::is_trivially_copyable<nes::cpu::trace_entry_t>::value,
+		"CPU trace entries must support binary copying");
+
+	if (!message) {
+		return;
+	}
+
+	int64 requestID = 0;
+
+	if (message->FindInt64("request_id", &requestID) != B_OK) {
+		return;
+	}
+
+	if (!fTraceRequestPending || requestID != fTraceRequestID) {
+		return;
+	}
+
+	fTraceRequestPending = false;
+	fTraceRequestTime = 0;
+
+	bool success = false;
+
+	if (message->FindBool("success", &success) != B_OK || !success) {
+		return;
+	}
+
+	int32 count = 0;
+
+	if (message->FindInt32("count", &count) != B_OK) {
+		return;
+	}
+
+	if (count < 0 || count > static_cast<int32>(nes::cpu::CPU_TRACE_CAPACITY)) {
+		return;
+	}
+
+	if (count == 0) {
+		CaptureInstructionStackHistory(nullptr, 0);
+		Invalidate();
+
+		return;
+	}
+
+	const void *data = nullptr;
+	ssize_t dataSize = 0;
+
+	if (message->FindData("entries", B_RAW_TYPE, &data, &dataSize) != B_OK) {
+		return;
+	}
+
+	const ssize_t expectedSize = static_cast<ssize_t>(count * sizeof(nes::cpu::trace_entry_t));
+
+	if (!data || dataSize != expectedSize) {
+		return;
+	}
+
+	std::vector<nes::cpu::trace_entry_t> entries(
+		static_cast<size_t>(count));
+
+	std::memcpy(entries.data(), data,
+		static_cast<size_t>(expectedSize));
+
+	/*
+	 * Detect an observed execution-epoch restart using the
+	 * synchronized trace snapshot.
+	 */
+	if (fHaveTraceCursor) {
+		const nes::cpu::trace_entry_t &newestEntry = entries.back();
+
+		if (newestEntry.cycle < fNextTraceCycle) {
+			ResetDebuggerState();
+		}
+	}
+
+	CaptureInstructionStackHistory(entries.data(), static_cast<uint32>(entries.size()));
+
+	Invalidate();
+}
+
+
+// -----------------------------------------------------------------------------
+// StackView::ResetTraceSnapshotState
+//
+// Invalidates outstanding asynchronous CPU trace snapshot requests.
+//
+// Advancing the request identifier prevents obsolete replies from
+// restoring execution history after the debugger state has been reset.
+//
+// Parameters:
+//   None.
+//
+// Returns:
+//   Nothing.
+// -----------------------------------------------------------------------------
+void
+StackView::ResetTraceSnapshotState()
+{
+	++fTraceRequestID;
+
+	fTraceRequestPending = false;
+	fTraceRequestTime = 0;
+}
+
+
+// -----------------------------------------------------------------------------
+// StackView::CaptureInstructionStackHistory
+//
+// Processes newly retained CPU trace entries from a synchronized
+// chronological snapshot.
+//
+// Each adjacent pair represents the CPU state before an instruction or
+// interrupt sequence and the state at the following instruction boundary.
+//
+// The newest entry is retained as the cursor for the next observation,
+// because its completed transition cannot yet be established.
+//
+// If the cursor is still present in the next chronological snapshot,
+// processing continues from that entry without replaying previously
+// processed transitions.
+//
+// If the cursor is missing, unprocessed trace history may have been
+// lost. Previously tracked execution frames are no longer reliable and
+// are discarded before processing the available chronological history.
+//
+// A full initial snapshot may also lack earlier execution history.
+// In either case, the tracked execution stack is marked incomplete.
+//
+// Parameters:
+//   entries - Chronological CPU trace snapshot.
+//   count   - Number of retained trace entries.
+//
+// Returns:
+//   Nothing.
+// -----------------------------------------------------------------------------
+void
+StackView::CaptureInstructionStackHistory (const nes::cpu::trace_entry_t *entries, uint32 count)
+{
+	/*
+	 * An empty trace cannot establish continuity with an earlier
+	 * observation.
+	 */
+	if (count == 0) {
+		if (fHaveTraceCursor) {
+			ClearTrackedCallStack();
+			fRecentInterrupt = recent_interrupt_info_t();
+			fTraceTrackingIncomplete = true;
 		}
 
-		if (fHaveProcessedTraceCycle && entry.cycle <= fLastProcessedTraceCycle) {
-			continue;
+		fHaveTraceCursor = false;
+		fNextTraceCycle = 0;
+
+		return;
+	}
+
+	if (!entries) {
+		return;
+	}
+
+	uint32 firstIndex = 0;
+
+	/*
+	 * Locate the previously retained successor entry.
+	 */
+	if (fHaveTraceCursor) {
+		bool foundCursor = false;
+
+		for (uint32 i = 0; i < count; i++) {
+			if (entries[i].cycle == fNextTraceCycle) {
+				firstIndex = i;
+				foundCursor = true;
+
+				break;
+			}
 		}
+
+		/*
+		 * The previous successor is no longer retained.
+		 *
+		 * Missing transitions may include returns from previously
+		 * tracked subroutines or interrupts. Discard unreliable
+		 * active frames and reconstruct from retained history.
+		 */
+		if (!foundCursor) {
+			ClearTrackedCallStack();
+			fRecentInterrupt = recent_interrupt_info_t();
+			fTraceTrackingIncomplete = true;
+			firstIndex = 0;
+		}
+	} else if (count == nes::cpu::CPU_TRACE_CAPACITY) {
+		/*
+		 * Tracking begins with a full trace buffer, so earlier
+		 * execution history may already have been overwritten.
+		 */
+		fTraceTrackingIncomplete = true;
+	}
+
+	/*
+	 * Process only transitions that have not previously been
+	 * established.
+	 */
+	for (uint32 i = firstIndex; i + 1 < count; i++) {
+		const nes::cpu::trace_entry_t &entry = entries[i];
+		const nes::cpu::trace_entry_t &nextEntry = entries[i + 1];
 
 		RecordInstructionStackActivity(entry, nextEntry);
 		RecordInterruptStackActivity(entry, nextEntry);
 		RecordTrackedCallTransition(entry, nextEntry);
-
-		fLastProcessedTraceCycle = entry.cycle;
-		fHaveProcessedTraceCycle = true;
 	}
+
+	/*
+	 * Preserve the newest entry as the next unprocessed transition.
+	 *
+	 * Its successor will become available when another instruction
+	 * or interrupt boundary is recorded.
+	 */
+	fNextTraceCycle = entries[count - 1].cycle;
+	fHaveTraceCursor = true;
 }
 
 

@@ -27,6 +27,7 @@ class StackView : public BView
 	virtual void KeyDown (const char *bytes, int32 numBytes);
 	virtual void MouseDown (BPoint where);
 	virtual void Pulse();
+	virtual void MessageReceived (BMessage *message);
 
 	private:
 	enum stack_activity_type {
@@ -130,7 +131,10 @@ class StackView : public BView
 	void ResetDebuggerState();
 	void ClearStackHistory();
 	void UpdateStackHighWater (uint8 sp);
-	void CaptureInstructionStackHistory();
+	void CaptureInstructionStackHistory (const nes::cpu::trace_entry_t *entries, uint32 count);
+	void RequestTraceSnapshot();
+	void HandleTraceSnapshot (BMessage *message);
+	void ResetTraceSnapshotState();
 	void RecordInstructionStackActivity (const nes::cpu::trace_entry_t &entry, 
 										const nes::cpu::trace_entry_t &nextEntry);
 	void RecordInterruptStackActivity (const nes::cpu::trace_entry_t &entry, const nes::cpu::trace_entry_t &nextEntry);
@@ -199,8 +203,14 @@ class StackView : public BView
 	uint16 fSelectedAddress = 0x1ff;
 	
 	private:
-	bool fHaveProcessedTraceCycle = false;
-	uint64 fLastProcessedTraceCycle = 0;
+	bool fHaveTraceCursor = false;
+	uint64 fNextTraceCycle = 0;
+	bool fTraceTrackingIncomplete = false;
+
+	private:
+	int64 fTraceRequestID = 0;
+	bool fTraceRequestPending = false;
+	bigtime_t fTraceRequestTime = 0;
 };
 
 
