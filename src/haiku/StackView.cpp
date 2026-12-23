@@ -1897,32 +1897,47 @@ StackView::BuildPossibleCallStack (call_stack_candidate_t *candidates, int32 cap
 // -----------------------------------------------------------------------------
 // StackView::RecordTrackedCallTransition
 //
-// Updates the debugger-maintained active execution stack from two chronological
-// CPU trace entries.
+// Updates the debugger-maintained active execution stack using two consecutive
+// chronological CPU trace entries.
 //
-// Hardware IRQ/NMI boundaries are recognized before interpreting the memory byte
-// at entry.pc as an ordinary opcode. BRK, JSR, RTS, and RTI are then handled as
-// normal CPU instructions.
+// Hardware RESET, NMI, and IRQ sequences are identified using the recorded
+// execution metadata before interpreting captured opcode bytes.
 //
-// RTS processing can also resynchronize the tracked stack when StackView begins
-// observing execution in the middle of an already-active call tree. If the
-// exact top frame does not match but an older tracked JSR frame has the observed
-// RTS destination, stale frames above that match are discarded.
+// RESET invalidates previously tracked active execution frames and recent
+// interrupt information. It does not create a returnable interrupt frame.
 //
-// Interrupt entry also updates a short-lived "recent interrupt" record used by
-// the tracked execution panel so brief interrupt activity remains observable
-// even after RTI has already removed the active interrupt frame.
+// Ordinary JSR instructions create subroutine frames, while RTS removes
+// the matching subroutine frame. Hardware IRQ, NMI, and software BRK
+// create interrupt frames, while RTI removes the matching interrupt frame.
+//
+// Stack-pointer transitions are validated before recording or removing
+// execution frames.
 //
 // Parameters:
-//   entry     - CPU state before the transition.
-//   nextEntry - CPU state after the transition.
+//   entry     - CPU state at the beginning of the traced execution boundary.
+//   nextEntry - CPU state at the following chronological boundary.
 //
 // Returns:
 //   Nothing.
 // -----------------------------------------------------------------------------
 void
-StackView::RecordTrackedCallTransition (const nes::cpu::trace_entry_t &entry, const nes::cpu::trace_entry_t &nextEntry)
+StackView::RecordTrackedCallTransition (const nes::cpu::trace_entry_t &entry,
+	const nes::cpu::trace_entry_t &nextEntry)
 {
+	/*
+	 * RESET abandons the previous execution context without returning
+	 * through its active subroutine or interrupt frames.
+	 *
+	 * Discard the tracked active frames and recent-interrupt state,
+	 * but preserve historical stack activity and high-water statistics.
+	 */
+	if (entry.interrupt == nes::cpu::CPU_TRACE_INTERRUPT_RESET) {
+		ClearTrackedCallStack();
+		fRecentInterrupt = recent_interrupt_info_t();
+
+		return;
+	}
+
 	auto makeRoomForFrame = [&]() {
 		if (fTrackedCallStackCount < kTrackedCallStackCapacity) {
 			return;
@@ -1947,7 +1962,8 @@ StackView::RecordTrackedCallTransition (const nes::cpu::trace_entry_t &entry, co
 		fTrackedCallStackCount = firstIndex;
 	};
 
-	auto recordRecentInterrupt = [&](tracked_call_frame_type type, uint16 sourceAddress, uint16 targetAddress) {
+	auto recordRecentInterrupt = [&](tracked_call_frame_type type,
+		uint16 sourceAddress, uint16 targetAddress) {
 		fRecentInterrupt.valid = true;
 		fRecentInterrupt.type = type;
 		fRecentInterrupt.sourceAddress = sourceAddress;
@@ -1984,6 +2000,7 @@ StackView::RecordTrackedCallTransition (const nes::cpu::trace_entry_t &entry, co
 		makeRoomForFrame();
 
 		tracked_call_frame_t &frame = fTrackedCallStack[fTrackedCallStackCount];
+
 		frame = tracked_call_frame_t();
 		frame.type = interruptType;
 		frame.callSiteAddress = entry.pc;
@@ -2043,10 +2060,12 @@ StackView::RecordTrackedCallTransition (const nes::cpu::trace_entry_t &entry, co
 		makeRoomForFrame();
 
 		tracked_call_frame_t &frame = fTrackedCallStack[fTrackedCallStackCount];
+
 		frame = tracked_call_frame_t();
 		frame.type = TRACKED_CALL_FRAME_JSR;
 		frame.callSiteAddress = entry.pc;
-		frame.targetAddress = static_cast<uint16>(entry.bytes[1] | (static_cast<uint16>(entry.bytes[2] ) << 8));
+		frame.targetAddress = static_cast<uint16>(entry.bytes[1] |
+			(static_cast<uint16>(entry.bytes[2]) << 8));
 		frame.resumeAddress = static_cast<uint16>(entry.pc + 3);
 		frame.stackPointerBeforeCall = entry.s;
 		frame.stackPointerAfterCall = nextEntry.s;
@@ -2115,7 +2134,9 @@ StackView::RecordTrackedCallTransition (const nes::cpu::trace_entry_t &entry, co
 		for (int32 i = fTrackedCallStackCount - 1; i >= 0; i--) {
 			const tracked_call_frame_type type = fTrackedCallStack[i].type;
 
-			if (type == TRACKED_CALL_FRAME_IRQ || type == TRACKED_CALL_FRAME_NMI || type == TRACKED_CALL_FRAME_BRK) {
+			if (type == TRACKED_CALL_FRAME_IRQ
+				|| type == TRACKED_CALL_FRAME_NMI
+				|| type == TRACKED_CALL_FRAME_BRK) {
 				interruptIndex = i;
 
 				break;
@@ -2740,33 +2761,62 @@ StackView::CaptureInstructionStackHistory (const nes::cpu::trace_entry_t *entrie
 // -----------------------------------------------------------------------------
 // StackView::RecordInterruptStackActivity
 //
-// Detects and records a 6502 interrupt-entry stack frame between two
-// chronological CPU trace entries.
+// Records hardware IRQ/NMI and software BRK interrupt-entry stack activity
+// using two consecutive chronological CPU trace entries.
 //
-// BRK, IRQ, and NMI each consume three stack bytes:
+// Hardware execution metadata takes priority over captured opcode bytes.
+// A captured BRK opcode is interpreted as a software interrupt only when
+// no hardware execution sequence was selected.
 //
-//   PC high
-//   PC low
-//   processor status
+// RESET adjusts the stack pointer without creating an ordinary interrupt
+// stack frame and is therefore excluded from interrupt-entry history.
 //
-// BRK is identified directly from opcode $00. Hardware IRQ/NMI identity comes
-// directly from the interrupt type captured with the CPU trace entry, so
-// historical events do not depend on the cartridge's current mapper/vector
-// state.
+// Ordinary interrupt entry must produce the expected three-byte stack
+// pointer decrement before an activity record is retained.
 //
 // Parameters:
-//   entry     - CPU state at the boundary that caused the stack transition.
-//   nextEntry - CPU state at the beginning of the following traced instruction.
+//   entry     - CPU state at the beginning of the traced execution boundary.
+//   nextEntry - CPU state at the following chronological boundary.
 //
 // Returns:
 //   Nothing.
 // -----------------------------------------------------------------------------
 void
-StackView::RecordInterruptStackActivity (const nes::cpu::trace_entry_t &entry, 
-										 const nes::cpu::trace_entry_t &nextEntry)
+StackView::RecordInterruptStackActivity (const nes::cpu::trace_entry_t &entry,
+	const nes::cpu::trace_entry_t &nextEntry)
 {
+	stack_activity_t activity;
+
 	/*
-	 * All normal 6502 interrupt-entry frames consume three stack bytes.
+	 * Classify the actual execution sequence before interpreting
+	 * the captured opcode byte.
+	 */
+	switch (entry.interrupt) {
+		case nes::cpu::CPU_TRACE_INTERRUPT_RESET:
+			return;
+
+		case nes::cpu::CPU_TRACE_INTERRUPT_NMI:
+			activity.type = STACK_ACTIVITY_NMI;
+			break;
+
+		case nes::cpu::CPU_TRACE_INTERRUPT_IRQ:
+			activity.type = STACK_ACTIVITY_IRQ;
+			break;
+
+		case nes::cpu::CPU_TRACE_INTERRUPT_NONE:
+			if (entry.bytes[0] != 0x00) {
+				return;
+			}
+
+			activity.type = STACK_ACTIVITY_BRK;
+			break;
+
+		default:
+			return;
+	}
+
+	/*
+	 * All ordinary interrupt-entry frames consume three stack bytes.
 	 */
 	const uint8 expectedInterruptSP = static_cast<uint8>(entry.s - 3);
 
@@ -2774,7 +2824,6 @@ StackView::RecordInterruptStackActivity (const nes::cpu::trace_entry_t &entry,
 		return;
 	}
 
-	stack_activity_t activity;
 	activity.oldSP = entry.s;
 	activity.newSP = nextEntry.s;
 	activity.instructionAddress = entry.pc;
@@ -2789,35 +2838,13 @@ StackView::RecordInterruptStackActivity (const nes::cpu::trace_entry_t &entry,
 	 *   $0100 + S - 1
 	 *   $0100 + S - 2
 	 *
-	 * Store the range in ascending address order.
+	 * Preserve normal 8-bit stack-pointer wrapping when calculating
+	 * the endpoints of the affected stack-page range.
 	 */
-	activity.firstAddress = static_cast<uint16>(0x100 + static_cast<uint8>(entry.s - 2));
+	activity.firstAddress = static_cast<uint16>(0x100 +
+		static_cast<uint8>(entry.s - 2));
+
 	activity.lastAddress = static_cast<uint16>(0x100 + entry.s);
-
-	/*
-	 * BRK is an explicit software interrupt and takes priority over the
-	 * hardware-interrupt metadata.
-	 */
-	if (entry.bytes[0] == 0x00) {
-		activity.type = STACK_ACTIVITY_BRK;
-	} else {
-		switch (entry.interrupt) {
-			case nes::cpu::CPU_TRACE_INTERRUPT_NMI:
-				activity.type = STACK_ACTIVITY_NMI;
-				break;
-
-			case nes::cpu::CPU_TRACE_INTERRUPT_IRQ:
-				activity.type = STACK_ACTIVITY_IRQ;
-				break;
-
-			default:
-				/*
-				 * A three-byte SP change by itself is not sufficient
-				 * evidence of interrupt entry.
-				 */
-				return;
-		}
-	}
 
 	activity.sequence = ++fStackActivitySequence;
 
@@ -2833,34 +2860,43 @@ StackView::RecordInterruptStackActivity (const nes::cpu::trace_entry_t &entry,
 // -----------------------------------------------------------------------------
 // StackView::RecordInstructionStackActivity
 //
-// Records a stack-affecting CPU instruction using two chronological CPU trace
-// entries.
+// Records a stack-affecting CPU instruction using two consecutive
+// chronological CPU trace entries.
 //
-// entry contains CPU state immediately before the instruction.
-// nextEntry contains CPU state at the start of the following instruction,
-// which represents the completed result of entry's instruction.
+// Hardware RESET, NMI, and IRQ execution sequences are excluded before
+// interpreting captured opcode bytes as ordinary instructions.
 //
-// Recognized instructions:
+// entry contains CPU state immediately before the ordinary instruction.
+// nextEntry contains CPU state at the following chronological boundary,
+// including the resulting stack pointer and register values.
 //
-//   $48  PHA
-//   $08  PHP
-//   $68  PLA
-//   $28  PLP
-//   $20  JSR
-//   $60  RTS
-//   $40  RTI
+// The instruction's expected stack-pointer transition is validated before
+// an activity record is retained. This prevents unrelated or unexplained
+// stack-pointer movement from being attributed to the captured instruction.
 //
 // Parameters:
-//   entry     - CPU state before the instruction.
-//   nextEntry - CPU state after the instruction.
+//   entry     - CPU state before the traced instruction.
+//   nextEntry - CPU state at the following chronological boundary.
 //
 // Returns:
 //   Nothing.
 // -----------------------------------------------------------------------------
 void
-StackView::RecordInstructionStackActivity(const nes::cpu::trace_entry_t &entry,
-										  const nes::cpu::trace_entry_t &nextEntry)
+StackView::RecordInstructionStackActivity (const nes::cpu::trace_entry_t &entry,
+	const nes::cpu::trace_entry_t &nextEntry)
 {
+	/*
+	 * Hardware execution sequences do not execute the ordinary
+	 * opcode retained in the trace entry.
+	 *
+	 * IRQ and NMI stack activity is handled separately by
+	 * RecordInterruptStackActivity(). RESET does not create an
+	 * ordinary instruction-driven stack activity record.
+	 */
+	if (entry.interrupt != nes::cpu::CPU_TRACE_INTERRUPT_NONE) {
+		return;
+	}
+
 	stack_activity_t activity;
 
 	activity.oldSP = entry.s;
@@ -2895,38 +2931,45 @@ StackView::RecordInstructionStackActivity(const nes::cpu::trace_entry_t &entry,
 		case 0x68:	// PLA
 			activity.type = STACK_ACTIVITY_PLA;
 			activity.count = 1;
-			activity.firstAddress = static_cast<uint16>(0x100 + static_cast<uint8>(entry.s + 1));
+			activity.firstAddress = static_cast<uint16>(0x100 +
+				static_cast<uint8>(entry.s + 1));
 			activity.lastAddress = activity.firstAddress;
 			break;
 
 		case 0x28:	// PLP
 			activity.type = STACK_ACTIVITY_PLP;
 			activity.count = 1;
-			activity.firstAddress = static_cast<uint16>(0x100 + static_cast<uint8>(entry.s + 1));
+			activity.firstAddress = static_cast<uint16>(0x100 +
+				static_cast<uint8>(entry.s + 1));
 			activity.lastAddress = activity.firstAddress;
 			break;
 
 		case 0x20:	// JSR
 			activity.type = STACK_ACTIVITY_JSR;
 			activity.count = 2;
-			activity.firstAddress = static_cast<uint16>(0x100 + static_cast<uint8>(entry.s - 1));
+			activity.firstAddress = static_cast<uint16>(0x100 +
+				static_cast<uint8>(entry.s - 1));
 			activity.lastAddress = static_cast<uint16>(0x100 + entry.s);
-			activity.targetAddress = static_cast<uint16>(entry.bytes[1] | 
-									(static_cast<uint16>(entry.bytes[2]) << 8));
+			activity.targetAddress = static_cast<uint16>(entry.bytes[1] |
+				(static_cast<uint16>(entry.bytes[2]) << 8));
 			break;
 
 		case 0x60:	// RTS
 			activity.type = STACK_ACTIVITY_RTS;
 			activity.count = 2;
-			activity.firstAddress = static_cast<uint16>(0x100 + static_cast<uint8>(entry.s + 1));
-			activity.lastAddress = static_cast<uint16>(0x100 + static_cast<uint8>(entry.s + 2));
+			activity.firstAddress = static_cast<uint16>(0x100 +
+				static_cast<uint8>(entry.s + 1));
+			activity.lastAddress = static_cast<uint16>(0x100 +
+				static_cast<uint8>(entry.s + 2));
 			break;
 
 		case 0x40:	// RTI
 			activity.type = STACK_ACTIVITY_RTI;
 			activity.count = 3;
-			activity.firstAddress = static_cast<uint16>(0x100 + static_cast<uint8>(entry.s + 1));
-			activity.lastAddress = static_cast<uint16>(0x0100 + static_cast<uint8>(entry.s + 3));
+			activity.firstAddress = static_cast<uint16>(0x100 +
+				static_cast<uint8>(entry.s + 1));
+			activity.lastAddress = static_cast<uint16>(0x100 +
+				static_cast<uint8>(entry.s + 3));
 			break;
 
 		default:
@@ -2974,9 +3017,8 @@ StackView::RecordInstructionStackActivity(const nes::cpu::trace_entry_t &entry,
 
 	if (nextEntry.s != expectedSP) {
 		/*
-		 * An interrupt or other asynchronous stack event may have occurred
-		 * between the two traced instruction boundaries. Do not attribute
-		 * that unexplained SP movement to this instruction.
+		 * Do not attribute unexplained SP movement between the
+		 * two traced boundaries to the captured instruction.
 		 */
 		return;
 	}

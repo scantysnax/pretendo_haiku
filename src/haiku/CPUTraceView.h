@@ -2,10 +2,10 @@
 #define _CPU_TRACE_VIEW_H_
 
 #include <Messenger.h>
-#include <cstring>
-#include <type_traits>
 
 #include <cmath>
+#include <cstring>
+#include <type_traits>
 #include <vector>
 
 #include "PretendoWindow.h"
@@ -49,6 +49,7 @@ class CPUTraceView : public BView
 			CPUTraceView(BRect frame, PretendoWindow *parent);
 	virtual ~CPUTraceView();
 
+	public:
 	virtual void AttachedToWindow();
 	virtual void Draw (BRect updateRect);
 	virtual void KeyDown (const char *bytes, int32 numBytes);
@@ -57,10 +58,12 @@ class CPUTraceView : public BView
 	virtual void Pulse();
 	virtual void FrameResized (float width, float height);
 
+	public:
 	bool HandleShortcut (const char *bytes, int32 numBytes);
 	bool SelectedTraceAddress (uint16 &address) const;
 	void Clear();
 
+	public:
 	void ToggleFreeze();
 	void ClearTrace();
 	void FollowNewest();
@@ -82,7 +85,7 @@ class CPUTraceView : public BView
 	private:
 	uint32 TraceDisplayCount() const;
 	bool TraceDisplayEntry (uint32 index, nes::cpu::trace_entry_t &entry) const;
-	bool TraceDisplayInstruction (uint32 index, BString &instruction) const;
+	bool TraceDisplayInstruction (uint32 index, BString &instruction, uint8 &length) const;
 	bool TraceIndexForPoint (BPoint where, uint32 &index) const;
 	void CaptureSnapshot();
 

@@ -288,12 +288,19 @@ jam_handler()
 // -----------------------------------------------------------------------------
 // record_cpu_trace_entry
 //
-// Records the CPU state at the start of an instruction or interrupt boundary.
+// Records the CPU state at the start of an instruction or hardware execution
+// sequence.
 //
-// The entry stores the instruction address, opcode bytes, current registers,
-// cycle count, and the actual hardware interrupt source selected for this CPU
-// boundary. Recording IRQ/NMI identity here avoids later debugger code having
-// to reconstruct historical interrupt events from the current memory mapping.
+// The entry stores the boundary address, captured memory bytes, current
+// registers, cycle count, and the actual hardware execution sequence selected
+// for this CPU boundary.
+//
+// RESET, NMI, and IRQ are classified using the CPU's resolved execution flags
+// rather than the memory byte at PC. During hardware execution sequences,
+// the captured bytes do not represent an ordinary instruction being executed.
+//
+// Classification follows the same priority as the CPU's instruction
+// dispatcher: RESET, NMI, IRQ, followed by ordinary instruction execution.
 //
 // Parameters:
 //   address - CPU address associated with the boundary about to execute.
@@ -304,40 +311,41 @@ jam_handler()
 static void
 record_cpu_trace_entry (uint16_t address)
 {
-        trace_entry_t &entry = sCPUTraceEntries[sCPUTraceNext];
+	trace_entry_t &entry = sCPUTraceEntries[sCPUTraceNext];
 
-        entry.cycle = executed_cycles_;
-        entry.pc = address;
-        entry.bytes[0] = nes::bus::debug_read_memory(address);
-        entry.bytes[1] = nes::bus::debug_read_memory(static_cast<uint16_t>(address + 1));
-        entry.bytes[2] = nes::bus::debug_read_memory(static_cast<uint16_t>(address + 2));
-        entry.length = 1;
-        entry.a = A;
-        entry.x = X;
-        entry.y = Y;
-        entry.s = S;
-        entry.p = P;
+	entry.cycle = executed_cycles_;
+	entry.pc = address;
+	entry.bytes[0] = nes::bus::debug_read_memory(address);
+	entry.bytes[1] = nes::bus::debug_read_memory(static_cast<uint16_t>(address + 1));
+	entry.bytes[2] = nes::bus::debug_read_memory(static_cast<uint16_t>(address + 2));
+	entry.length = 1;
+	entry.a = A;
+	entry.x = X;
+	entry.y = Y;
+	entry.s = S;
+	entry.p = P;
 
-        /*
-         * nmi_executing_ / irq_executing_ have already been resolved for this
-         * CPU boundary before record_cpu_trace_entry() is called.
-         *
-         * NMI has priority in the CPU's interrupt-selection logic, so test it
-         * first here as well.
-         */
-        if (nmi_executing_) {
-                entry.interrupt = CPU_TRACE_INTERRUPT_NMI;
-        } else if (irq_executing_) {
-                entry.interrupt = CPU_TRACE_INTERRUPT_IRQ;
-        } else {
-                entry.interrupt = CPU_TRACE_INTERRUPT_NONE;
-        }
+	/*
+	 * The hardware execution flags have already been resolved for
+	 * this CPU boundary before record_cpu_trace_entry() is called.
+	 *
+	 * Preserve the same priority as LAST_CYCLE and cycle_0().
+	 */
+	if (rst_executing_) {
+		entry.interrupt = CPU_TRACE_INTERRUPT_RESET;
+	} else if (nmi_executing_) {
+		entry.interrupt = CPU_TRACE_INTERRUPT_NMI;
+	} else if (irq_executing_) {
+		entry.interrupt = CPU_TRACE_INTERRUPT_IRQ;
+	} else {
+		entry.interrupt = CPU_TRACE_INTERRUPT_NONE;
+	}
 
-        sCPUTraceNext = (sCPUTraceNext + 1) % CPU_TRACE_CAPACITY;
+	sCPUTraceNext = (sCPUTraceNext + 1) % CPU_TRACE_CAPACITY;
 
-        if (sCPUTraceCount < CPU_TRACE_CAPACITY) {
-                sCPUTraceCount++;
-        }
+	if (sCPUTraceCount < CPU_TRACE_CAPACITY) {
+		sCPUTraceCount++;
+	}
 }
 
 
@@ -1427,6 +1435,14 @@ clock()
 // stack boundary history, and CPU trace recording remain independent of
 // the global debugger-stop enable state.
 //
+// Executed-instruction address history records only ordinary instructions,
+// including BRK. Hardware RESET, NMI, and IRQ execution sequences do not
+// mark the interrupted PC as an executed instruction.
+//
+// Chronological CPU trace recording includes both ordinary instructions
+// and hardware execution sequences, preserving their resolved execution
+// classification.
+//
 // Synchronizes the CPU with the APU and mapper after clocking, then
 // advances the CPU cycle counter.
 //
@@ -1439,118 +1455,127 @@ clock()
 void
 tick()
 {
-        // ---------------------------------------------------------------------
-        // Instruction-boundary debugging and breakpoint logic.
-        //
-        // Recognize both ordinary cycle-zero boundaries and pipelined
-        // opcode-fetch boundaries belonging to relative branches.
-        // ---------------------------------------------------------------------
+	// ---------------------------------------------------------------------
+	// Instruction-boundary debugging and breakpoint logic.
+	//
+	// Recognize both ordinary cycle-zero boundaries and pipelined
+	// opcode-fetch boundaries belonging to relative branches.
+	// ---------------------------------------------------------------------
 
-        const bool instructionBoundary = is_instruction_boundary();
+	const bool instructionBoundary = is_instruction_boundary();
 
-        /*
-         * Preserve an existing debugger stop even when DMA owns the
-         * upcoming CPU cycle.
-         */
-        if (instructionBoundary && sDebugBreakpointHit) {
-                return;
-        }
+	/*
+	 * Preserve an existing debugger stop even when DMA owns the
+	 * upcoming CPU cycle.
+	 */
+	if (instructionBoundary && sDebugBreakpointHit) {
+		return;
+	}
 
-        const bool stalledBoundary = instructionBoundary
-                        && cpu_cycle_stalled_by_dma();
+	const bool stalledBoundary = instructionBoundary
+		&& cpu_cycle_stalled_by_dma();
 
-        if (stalledBoundary) {
-                /*
-                 * Preserve the existing instruction-address context
-                 * for memory watchpoints generated by DMA bus accesses.
-                 *
-                 * Do not record an instruction or consume breakpoint
-                 * suppression because the CPU will not execute its
-                 * instruction cycle yet.
-                 */
-                sDebugCurrentInstructionAddress = PC.raw;
-        } else if (instructionBoundary) {
-                bool skipBreakChecks = false;
+	if (stalledBoundary) {
+		/*
+		 * Preserve the existing instruction-address context
+		 * for memory watchpoints generated by DMA bus accesses.
+		 *
+		 * Do not record an instruction or consume breakpoint
+		 * suppression because the CPU will not execute its
+		 * instruction cycle yet.
+		 */
+		sDebugCurrentInstructionAddress = PC.raw;
+	} else if (instructionBoundary) {
+		bool skipBreakChecks = false;
 
-                if (sDebugSkipBreakpointOnce) {
-                        sDebugSkipBreakpointOnce = false;
-                        skipBreakChecks = true;
-                }
+		if (sDebugSkipBreakpointOnce) {
+			sDebugSkipBreakpointOnce = false;
+			skipBreakChecks = true;
+		}
 
-                if (!skipBreakChecks) {
-                        if (check_debug_stack_break()) {
-                                return;
-                        }
+		if (!skipBreakChecks) {
+			if (check_debug_stack_break()) {
+				return;
+			}
 
-                        /*
-                         * Allow pending and executing CPU reset sequences to
-                         * progress without interruption by execute breakpoints.
-                         *
-                         * PC may still identify the pre-reset instruction until
-                         * the reset sequence loads the reset vector.
-                         *
-                         * Resume normal execute-breakpoint detection once the
-                         * reset sequence has completed.
-                         */
-                        if (sDebugBreaksEnabled && !rst_asserted_ && !rst_executing_
-                                        && sExecuteBreakpointAddress[PC.raw]) {
-                                sDebugBreakpointHit = true;
-                                sDebugBreakpointHitAddress = PC.raw;
-                                sDebugBreakReason = DEBUG_BREAK_EXECUTE;
+			/*
+			 * Allow pending and executing CPU reset sequences to
+			 * progress without interruption by execute breakpoints.
+			 *
+			 * PC may still identify the pre-reset instruction until
+			 * the reset sequence loads the reset vector.
+			 *
+			 * Resume normal execute-breakpoint detection once the
+			 * reset sequence has completed.
+			 */
+			if (sDebugBreaksEnabled && !rst_asserted_ && !rst_executing_
+				&& sExecuteBreakpointAddress[PC.raw]) {
+				sDebugBreakpointHit = true;
+				sDebugBreakpointHitAddress = PC.raw;
+				sDebugBreakReason = DEBUG_BREAK_EXECUTE;
 
-                                sExecuteBreakpointHitCount[PC.raw]++;
+				sExecuteBreakpointHitCount[PC.raw]++;
 
-                                return;
-                        }
-                }
+				return;
+			}
+		}
 
-                /*
-                 * Preserve the starting address of the instruction that
-                 * is about to execute.
-                 *
-                 * PC may advance during opcode/address processing, but
-                 * memory watchpoints need the original instruction address.
-                 */
+		/*
+		 * Preserve the starting address of the instruction that
+		 * is about to execute.
+		 *
+		 * PC may advance during opcode/address processing, but
+		 * memory watchpoints need the original instruction address.
+		 */
+		sDebugCurrentInstructionAddress = PC.raw;
+		sDebugPreviousBoundaryS = S;
+		sDebugPreviousBoundaryWasInterrupt = nmi_executing_ || irq_executing_;
+		sDebugPreviousBoundaryOpcode = nes::bus::debug_read_memory(PC.raw);
 
-                sDebugCurrentInstructionAddress = PC.raw;
-                sDebugPreviousBoundaryS = S;
-                sDebugPreviousBoundaryWasInterrupt = nmi_executing_ || irq_executing_;
-                sDebugPreviousBoundaryOpcode = nes::bus::debug_read_memory(PC.raw);
+		/*
+		 * Do not establish a valid stack-boundary baseline during CPU
+		 * reset execution. The reset sequence adjusts S without
+		 * performing ordinary stack operations.
+		 *
+		 * Excluding this boundary prevents reset-related SP transitions
+		 * from triggering stack-wrap or SP-threshold breakpoints.
+		 *
+		 * IRQ and NMI entry remain eligible for stack-break detection.
+		 */
+		sDebugHavePreviousBoundaryS = !rst_executing_;
 
-                /*
-                 * Do not establish a valid stack-boundary baseline during CPU
-                 * reset execution. The reset sequence adjusts S without
-                 * performing ordinary stack operations.
-                 *
-                 * Excluding this boundary prevents reset-related SP transitions
-                 * from triggering stack-wrap or SP-threshold breakpoints.
-                 *
-                 * IRQ and NMI entry remain eligible for stack-break detection.
-                 */
-                sDebugHavePreviousBoundaryS = !rst_executing_;
+		/*
+		 * Hardware execution sequences do not execute the ordinary
+		 * opcode at PC. Do not mark that address as an executed
+		 * instruction merely because RESET, NMI, or IRQ begins there.
+		 *
+		 * Chronological trace recording remains enabled for all
+		 * instruction and hardware execution boundaries.
+		 */
+		if (!rst_executing_ && !nmi_executing_ && !irq_executing_) {
+			sExecutedInstructionAddress[PC.raw] = true;
+		}
 
-                sExecutedInstructionAddress[PC.raw] = true;
+		record_cpu_trace_entry(PC.raw);
+	}
 
-                record_cpu_trace_entry(PC.raw);
-        }
+	// ---------------------------------------------------------------------
+	// Execute one CPU cycle.
+	// ---------------------------------------------------------------------
 
-        // ---------------------------------------------------------------------
-        // Execute one CPU cycle.
-        // ---------------------------------------------------------------------
+	clock();
 
-        clock();
+	// ---------------------------------------------------------------------
+	// Preserve the existing CPU/APU/mapper synchronization.
+	// ---------------------------------------------------------------------
 
-        // ---------------------------------------------------------------------
-        // Preserve the existing CPU/APU/mapper synchronization.
-        // ---------------------------------------------------------------------
+	sync_handler();
 
-        sync_handler();
+	// ---------------------------------------------------------------------
+	// Advance the CPU cycle counter.
+	// ---------------------------------------------------------------------
 
-        // ---------------------------------------------------------------------
-        // Advance the CPU cycle counter.
-        // ---------------------------------------------------------------------
-
-        ++executed_cycles_;
+	++executed_cycles_;
 }
 
 

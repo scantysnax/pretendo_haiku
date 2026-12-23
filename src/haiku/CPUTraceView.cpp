@@ -623,19 +623,129 @@ CPUTraceView::DrawHeaderPanel()
 
 
 // -----------------------------------------------------------------------------
+// DecodeCPUTraceEntry
+//
+// Resolves the display instruction text and byte length of a captured CPU
+// execution trace entry.
+//
+// Hardware RESET, NMI, and IRQ sequences are identified using the recorded
+// execution metadata rather than the captured opcode bytes.
+//
+// Ordinary instructions, including BRK, are decoded using the historical
+// opcode and operand bytes retained in the trace entry.
+//
+// Current CPU memory is never accessed.
+//
+// Parameters:
+//   entry       - Captured CPU execution trace entry.
+//   instruction - Receives the decoded instruction or hardware sequence text.
+//
+// Returns:
+//   Display instruction length in bytes, or zero for a hardware execution
+//   sequence that does not execute an ordinary opcode.
+// -----------------------------------------------------------------------------
+static uint8
+DecodeCPUTraceEntry (const nes::cpu::trace_entry_t &entry, BString &instruction)
+{
+	switch (entry.interrupt) {
+		case nes::cpu::CPU_TRACE_INTERRUPT_RESET:
+			instruction.SetTo("RESET");
+			return 0;
+
+		case nes::cpu::CPU_TRACE_INTERRUPT_NMI:
+			instruction.SetTo("NMI");
+			return 0;
+
+		case nes::cpu::CPU_TRACE_INTERRUPT_IRQ:
+			instruction.SetTo("IRQ");
+			return 0;
+
+		case nes::cpu::CPU_TRACE_INTERRUPT_NONE:
+			break;
+
+		default:
+			instruction.SetTo("?");
+			return 0;
+	}
+
+	const cpu_disasm_line_t line = DisassembleCPUBytes(entry.pc, entry.bytes);
+
+	if (line.operand.Length() > 0) {
+		instruction.SetToFormat("%s %s", line.mnemonic.String(), line.operand.String());
+	} else {
+		instruction.SetTo(line.mnemonic);
+	}
+
+	if (line.length == 0 || line.length > 3) {
+		return 1;
+	}
+
+	return line.length;
+}
+
+
+// -----------------------------------------------------------------------------
+// FormatCPUTraceBytes
+//
+// Formats the captured opcode and operand bytes of a CPU trace entry.
+//
+// Hardware execution sequences display a placeholder instead of memory
+// bytes that were not executed as an ordinary instruction.
+//
+// Parameters:
+//   entry  - Captured CPU execution trace entry.
+//   length - Resolved display instruction length.
+//   bytes  - Receives the formatted byte string.
+//
+// Returns:
+//   Nothing.
+// -----------------------------------------------------------------------------
+static void
+FormatCPUTraceBytes (const nes::cpu::trace_entry_t &entry,
+	uint8 length, BString &bytes)
+{
+	bytes.SetTo("");
+
+	if (entry.interrupt != nes::cpu::CPU_TRACE_INTERRUPT_NONE) {
+		bytes.SetTo("--");
+		return;
+	}
+
+	if (length == 0 || length > 3) {
+		length = 1;
+	}
+
+	BString s;
+
+	for (uint8 i = 0; i < length; i++) {
+		if (i > 0) {
+			bytes << " ";
+		}
+
+		s.SetToFormat("%02X", entry.bytes[i]);
+		bytes << s;
+	}
+}
+
+
+// -----------------------------------------------------------------------------
 // CPUTraceView::DrawTracePanel
 //
-// Draws the CPU execution trace table.  Live mode reads from the CPU trace
-// buffer.  Frozen mode reads only from fFrozenEntries so the displayed backtrace
-// cannot change while the emulator continues running.  A selected-row inspector
-// is drawn at the bottom of the panel.
+// Draws the CPU execution trace table using locally retained snapshot data.
 //
-// Instruction length, mnemonic, and operands are decoded directly from the
-// historical opcode bytes stored in each trace entry.
+// Live mode displays the most recently received coherent CPU trace snapshot.
+// Frozen mode displays the retained frozen snapshot so the displayed trace
+// cannot change while the emulator continues running.
 //
-// All displayed instruction information is derived from the same retrieved
-// entry.  Current CPU memory is never consulted, since RAM contents or
-// cartridge mappings may have changed after the traced instruction executed.
+// Ordinary instructions are decoded from captured historical opcode bytes.
+// Hardware RESET, NMI, and IRQ sequences are identified using their recorded
+// execution metadata and do not display ordinary instruction bytes.
+//
+// All displayed row information is derived from the same retrieved trace
+// entry. Current CPU memory and the live CPU circular trace buffer are
+// never accessed.
+//
+// A selected-row inspector is drawn at the bottom of the panel.
 //
 // Parameters:
 //   None.
@@ -647,10 +757,10 @@ void
 CPUTraceView::DrawTracePanel()
 {
 	const float rightEdge = (fScrollBar && !fScrollBar->IsHidden())
-						  ? fScrollBar->Frame().left - 4.0f : Bounds().right - 4.0f;
+		? fScrollBar->Frame().left - 4.0f : Bounds().right - 4.0f;
 
 	BRect panel(4.0f, 80.0f, rightEdge, Bounds().bottom - 8.0f);
-	::DrawDebugPanel(this, panel, "Executed Instructions");
+	::DrawDebugPanel(this, panel, "Execution Trace");
 
 	if (!HasROMLoaded()) {
 		DrawNoROMMessage(panel);
@@ -670,6 +780,7 @@ CPUTraceView::DrawTracePanel()
 
 	font_height fh;
 	GetFontHeight(&fh);
+
 	const float lineH = ceilf(fh.ascent + fh.descent + fh.leading) + 1.0f;
 
 	const float cycleX = panel.left + 8.0f;
@@ -691,7 +802,8 @@ CPUTraceView::DrawTracePanel()
 	y += lineH + 8.0f;
 
 	SetHighColor(120, 120, 120);
-	StrokeLine(BPoint(panel.left + 8.0f, y - 8.0f), BPoint(panel.right - 8.0f, y - 8.0f));
+	StrokeLine(BPoint(panel.left + 8.0f, y - 8.0f),
+		BPoint(panel.right - 8.0f, y - 8.0f));
 
 	y += 4.0f;
 
@@ -706,14 +818,17 @@ CPUTraceView::DrawTracePanel()
 		SetHighColor(90, 90, 90);
 
 		if (fFreezeUpdates) {
-			DrawString("Frozen snapshot is empty.", BPoint(panel.left + 12.0f, y + lineH));
+			DrawString("Frozen snapshot is empty.",
+				BPoint(panel.left + 12.0f, y + lineH));
 		} else {
-			DrawString("No CPU trace entries yet.", BPoint(panel.left + 12.0f, y + lineH));
+			DrawString("No CPU trace entries yet.",
+				BPoint(panel.left + 12.0f, y + lineH));
 		}
 
 		SetFont(&prevFont);
 		SetHighColor(170, 170, 170);
-		StrokeLine(BPoint(panel.left + 8.0f, inspectorTop - 4.0f), BPoint(panel.right - 8.0f, inspectorTop - 4.0f));
+		StrokeLine(BPoint(panel.left + 8.0f, inspectorTop - 4.0f),
+			BPoint(panel.right - 8.0f, inspectorTop - 4.0f));
 
 		DrawSelectedTraceInfo(panel);
 		return;
@@ -739,34 +854,23 @@ CPUTraceView::DrawTracePanel()
 		}
 
 		/*
-		 * Decode the instruction directly from the captured trace entry.
-		 *
-		 * Resolve the instruction length, mnemonic, and operands from
-		 * the same historical opcode bytes used by the displayed row.
-		 *
-		 * Do not reread current CPU memory or retrieve the trace entry
-		 * a second time, since the live circular buffer may have advanced.
+		 * Resolve the instruction text and displayed bytes from the
+		 * same retained trace entry, including hardware execution
+		 * sequence classification.
 		 */
-		const cpu_disasm_line_t line = DisassembleCPUBytes(entry.pc, entry.bytes);
-
-		uint8 instructionLength = line.length;
-
-		if (instructionLength == 0 || instructionLength > 3) {
-			instructionLength = 1;
-		}
-
 		BString instr;
+		BString bytes;
 
-		if (line.operand.Length() > 0) {
-			instr.SetToFormat("%s %s", line.mnemonic.String(), line.operand.String());
-		} else {
-			instr.SetTo(line.mnemonic);
-		}
+		const uint8 instructionLength = DecodeCPUTraceEntry(entry, instr);
+
+		FormatCPUTraceBytes(entry, instructionLength, bytes);
 
 		const bool newest = traceIndex + 1 == count;
-		const bool selected = fHasSelectedTraceIndex && (fSelectedTraceIndex == traceIndex);
+		const bool selected = fHasSelectedTraceIndex
+			&& (fSelectedTraceIndex == traceIndex);
 
-		BRect rowRect(panel.left + 8.0f, y - 11.0f, panel.right - 8.0f, y + 3.0f);
+		BRect rowRect(panel.left + 8.0f, y - 11.0f,
+			panel.right - 8.0f, y + 3.0f);
 
 		if (selected) {
 			SetHighColor(190, 215, 245);
@@ -793,25 +897,16 @@ CPUTraceView::DrawTracePanel()
 		DrawString(s.String(), BPoint(pcX, y));
 
 		SetHighColor(80, 80, 80);
-
-		BString bytes;
-
-		for (uint8 i = 0; i < instructionLength && i < 3; i++) {
-			if (i > 0) {
-				bytes << " ";
-			}
-
-			s.SetToFormat("%02X", entry.bytes[i]);
-			bytes << s;
-		}
-
 		DrawString(bytes.String(), BPoint(bytesX, y));
 
 		SetHighColor(0, 0, 0);
 		DrawString(instr.String(), BPoint(instrX, y));
 
 		SetHighColor(50, 50, 50);
-		s.SetToFormat("%02X %02X %02X %02X %02X", entry.a, entry.x, entry.y, entry.s, entry.p);
+
+		s.SetToFormat("%02X %02X %02X %02X %02X",
+			entry.a, entry.x, entry.y, entry.s, entry.p);
+
 		DrawString(s.String(), BPoint(regX, y));
 
 		y += lineH;
@@ -820,7 +915,8 @@ CPUTraceView::DrawTracePanel()
 	SetFont(&prevFont);
 
 	SetHighColor(170, 170, 170);
-	StrokeLine(BPoint(panel.left + 8.0f, inspectorTop - 4.0f), BPoint(panel.right - 8.0f, inspectorTop - 4.0f));
+	StrokeLine(BPoint(panel.left + 8.0f, inspectorTop - 4.0f),
+		BPoint(panel.right - 8.0f, inspectorTop - 4.0f));
 
 	DrawSelectedTraceInfo(panel);
 }
@@ -830,6 +926,13 @@ CPUTraceView::DrawTracePanel()
 // CPUTraceView::DrawSelectedTraceInfo
 //
 // Draws the selected trace row inspector at the bottom of the trace panel.
+//
+// Instruction text and displayed bytes use the same classification and
+// formatting rules as the main trace table.
+//
+// Ordinary instructions display their resolved opcode and operand bytes.
+// Hardware RESET, NMI, and IRQ sequences display their execution
+// classification without misleading ordinary instruction bytes.
 //
 // Parameters:
 //   panel - Main trace panel rectangle.
@@ -868,13 +971,14 @@ CPUTraceView::DrawSelectedTraceInfo (BRect panel)
 	const float x = panel.left + 10.0f;
 	float y = inspectorTop + 14.0f;
 
-	drawNormal("Selected Trace", x, y, rgb_color { 0, 0, 0, 255 } );
+	drawNormal("Selected Trace", x, y, rgb_color{0, 0, 0, 255});
 
 	nes::cpu::trace_entry_t entry;
 	BString instruction;
 
 	if (!SelectedTraceEntry(entry, instruction)) {
-		drawNormal("Click a trace row to inspect it.", x, y + 18.0f, rgb_color{90, 90, 90, 255});
+		drawNormal("Click a trace row to inspect it.",
+			x, y + 18.0f, rgb_color{90, 90, 90, 255});
 
 		SetFont(&prevFont);
 		return;
@@ -908,31 +1012,20 @@ CPUTraceView::DrawSelectedTraceInfo (BRect panel)
 	drawNormal("Cycle:", labelX, y, rgb_color{0, 0, 0, 255});
 	s.SetToFormat("%llu", static_cast<unsigned long long>(entry.cycle));
 	drawFixed(s.String(), valueX, y, rgb_color{0, 0, 0, 255});
+
 	drawNormal("Bytes:", col2X, y, rgb_color{0, 0, 0, 255});
 
 	BString bytes;
-	uint8 length = entry.length;
 
-	if (length == 0 || length > 3) {
-		length = 1;
-	}
-
-	for (uint8 i = 0; i < length; i++) {
-		if (i > 0) {
-			bytes << " ";
-		}
-
-		s.SetToFormat("%02X", entry.bytes[i]);
-		bytes << s;
-	}
+	FormatCPUTraceBytes(entry, entry.length, bytes);
 
 	drawFixed(bytes.String(), col2ValueX, y, rgb_color{0, 0, 0, 255});
+
 	drawNormal("X:", col3X, y, rgb_color{0, 0, 0, 255});
-	
 	s.SetToFormat("$%02X", entry.x);
 	drawFixed(s.String(), col3ValueX, y, rgb_color{0, 0, 0, 255});
+
 	drawNormal("Y:", col3X + 76.0f, y, rgb_color{0, 0, 0, 255});
-	
 	s.SetToFormat("$%02X", entry.y);
 	drawFixed(s.String(), col3X + 102.0f, y, rgb_color{0, 0, 0, 255});
 
@@ -940,12 +1033,12 @@ CPUTraceView::DrawSelectedTraceInfo (BRect panel)
 
 	drawNormal("Instruction:", labelX, y, rgb_color{0, 0, 0, 255});
 	drawFixed(instruction.String(), valueX, y, rgb_color{0, 0, 0, 255});
+
 	drawNormal("S:", col3X, y, rgb_color{0, 0, 0, 255});
-	
 	s.SetToFormat("$%02X", entry.s);
 	drawFixed(s.String(), col3ValueX, y, rgb_color{0, 0, 0, 255});
+
 	drawNormal("P:", col3X + 76.0f, y, rgb_color{0, 0, 0, 255});
-	
 	s.SetToFormat("$%02X", entry.p);
 	drawFixed(s.String(), col3X + 102.0f, y, rgb_color{0, 0, 0, 255});
 
@@ -1095,10 +1188,16 @@ CPUTraceView::TraceDisplayEntry (uint32 index, nes::cpu::trace_entry_t &entry) c
 	return true;
 }
 
+
 // -----------------------------------------------------------------------------
 // CPUTraceView::SelectedTraceEntry
 //
-// Retrieves the currently selected trace entry and stable instruction text.
+// Retrieves the currently selected trace entry, stable instruction text,
+// and resolved display instruction length.
+//
+// The returned entry is a local copy. Its length member is updated for
+// presentation without modifying either the retained live snapshot or
+// the frozen snapshot.
 //
 // Parameters:
 //   entry       - Receives the selected trace entry.
@@ -1120,7 +1219,8 @@ CPUTraceView::SelectedTraceEntry (nes::cpu::trace_entry_t &entry, BString &instr
 		return false;
 	}
 
-	if (!TraceDisplayInstruction(fSelectedTraceIndex, instruction)) {
+	if (!TraceDisplayInstruction(fSelectedTraceIndex, instruction,
+		entry.length)) {
 		instruction.SetTo("?");
 	}
 
@@ -1197,26 +1297,32 @@ CPUTraceView::Clear()
 // -----------------------------------------------------------------------------
 // CPUTraceView::TraceDisplayInstruction
 //
-// Returns stable instruction text for a displayed trace row.
+// Returns stable instruction text and display instruction length for a
+// displayed trace row.
 //
-// Frozen mode returns the instruction text retained in the frozen snapshot.
-// Live mode decodes the historical opcode and operand bytes stored in the
-// most recently received coherent live snapshot.
+// Frozen mode returns the instruction text and resolved length retained
+// in the frozen snapshot.
+//
+// Live mode resolves the instruction text and length from the captured
+// execution metadata and historical memory bytes retained in the most
+// recently received coherent live snapshot.
 //
 // Neither current CPU memory nor the live CPU circular trace buffer is
-// accessed when decoding a displayed instruction.
+// accessed.
 //
 // Parameters:
 //   index       - Chronological trace index.
 //   instruction - Receives the display instruction text.
+//   length      - Receives the resolved display instruction length.
 //
 // Returns:
-//   true if instruction text was available.
+//   true if instruction text and length were available.
 // -----------------------------------------------------------------------------
 bool
-CPUTraceView::TraceDisplayInstruction (uint32 index, BString &instruction) const
+CPUTraceView::TraceDisplayInstruction (uint32 index, BString &instruction, uint8 &length) const
 {
 	instruction.SetTo("");
+	length = 0;
 
 	if (fFreezeUpdates) {
 		if (index >= fFrozenEntries.size()) {
@@ -1224,6 +1330,8 @@ CPUTraceView::TraceDisplayInstruction (uint32 index, BString &instruction) const
 		}
 
 		instruction.SetTo(fFrozenEntries[index].instruction);
+		length = fFrozenEntries[index].trace.length;
+
 		return true;
 	}
 
@@ -1233,13 +1341,7 @@ CPUTraceView::TraceDisplayInstruction (uint32 index, BString &instruction) const
 
 	const nes::cpu::trace_entry_t &entry = fLiveEntries[index];
 
-	const cpu_disasm_line_t line = DisassembleCPUBytes(entry.pc, entry.bytes);
-
-	if (line.operand.Length() > 0) {
-		instruction.SetToFormat("%s %s", line.mnemonic.String(), line.operand.String());
-	} else {
-		instruction.SetTo(line.mnemonic);
-	}
+	length = DecodeCPUTraceEntry(entry, instruction);
 
 	return true;
 }
@@ -1334,8 +1436,12 @@ CPUTraceView::TraceIndexForPoint(BPoint where, uint32 &index) const
 // during this operation. No direct access to the CPU circular trace buffer
 // or acquisition of the emulator semaphore is necessary.
 //
-// Instruction length and decoded instruction text are resolved from the
-// historical opcode and operand bytes retained in each trace entry.
+// Instruction text and display length are resolved using the captured
+// execution metadata and historical opcode bytes retained in each trace
+// entry.
+//
+// Hardware RESET, NMI, and IRQ sequences retain their explicit
+// classification and have a display instruction length of zero.
 //
 // Parameters:
 //   None.
@@ -1350,24 +1456,11 @@ CPUTraceView::CaptureSnapshot()
 	fFrozenEntries.reserve(fLiveEntries.size());
 
 	for (const nes::cpu::trace_entry_t &entry : fLiveEntries) {
-		const cpu_disasm_line_t line = DisassembleCPUBytes(entry.pc, entry.bytes);
-
 		cpu_trace_frozen_entry_t frozenEntry;
 
 		frozenEntry.trace = entry;
-
-		if (line.length == 0 || line.length > 3) {
-			frozenEntry.trace.length = 1;
-		} else {
-			frozenEntry.trace.length = line.length;
-		}
-
-		if (line.operand.Length() > 0) {
-			frozenEntry.instruction.SetToFormat("%s %s",
-				line.mnemonic.String(), line.operand.String());
-		} else {
-			frozenEntry.instruction.SetTo(line.mnemonic);
-		}
+		frozenEntry.trace.length = DecodeCPUTraceEntry(entry,
+			frozenEntry.instruction);
 
 		fFrozenEntries.push_back(frozenEntry);
 	}
